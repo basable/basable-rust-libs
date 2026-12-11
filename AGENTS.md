@@ -92,7 +92,8 @@ and every such deviation is listed in `docs/porting-notes.md`.
 ## Versions
 
 One workspace version (`[workspace.package] version`); MSRV
-`rust-version = "1.88"` (connect-rust's); the toolchain `MODULE.bazel` pins
-is newer and mirrors the scaffolder's `RustVersion`. A release bumps the
+`rust-version = "1.88"` (connect-rust's), except `basable-processingobject`
+at 1.89 (the file backend's `File::try_lock`); the toolchain `MODULE.bazel`
+pins is newer and mirrors the scaffolder's `RustVersion`. A release bumps the
 version, tags `vX.Y.Z`, and opens a PR against the monorepo bumping
 `pins.go` and re-vendoring the template tree.

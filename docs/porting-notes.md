@@ -1384,5 +1384,12 @@ of it changed, in the crates and in the templates:
     `backend`), `Postgres`, `Fs`, `Json`, `TypedStore::open`,
     `Error::Backend`, `Error::BackendCommitUnknown`. The `Sql` and
     `CommitUnknown` variants and `Error::sqlx` exist only with the
-    `postgres` feature, so an exhaustive match on `Error` names the two new
-    variants. The crate's MSRV is 1.89 (`File::try_lock`).
+    `postgres` feature, so `Error` is `#[non_exhaustive]`: Cargo unifies
+    features across a build, and an exhaustive match in an `fs`-only crate
+    would stop compiling the moment another crate enabled `postgres`. A
+    match on `Error` outside the crate ends in a wildcard arm. `open` sweeps
+    the temp files a crashed write left only when it gets the type's lock:
+    a temp file is in flight for as long as its writer holds the lock, and
+    the first cut swept without it, unlinking another process's write
+    between its sync and its rename (the CI's two-process test caught it).
+    The crate's MSRV is 1.89 (`File::try_lock`).

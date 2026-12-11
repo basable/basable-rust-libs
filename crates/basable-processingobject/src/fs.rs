@@ -92,7 +92,9 @@ where
     T: Serialize + DeserializeOwned + Send + Sync + 'static,
 {
     /// Validates the declaration, creates `<root>/<name>/` if it is new,
-    /// removes the temp files a crashed write left, and returns the handle.
+    /// removes the temp files a crashed write left when the type's lock is
+    /// free (never while another step may be writing one), and returns the
+    /// handle.
     /// Two handles over the same directory, in one process or two, share
     /// the objects and the lock, not the wakes: like two Postgres stores,
     /// each one's writes reach the other's workers through their poll.
@@ -108,13 +110,20 @@ where
             dir,
             name: decl.name,
         };
-        let _lock = backend
+        // Sweep only under the lock: a temp file is in flight for as long as
+        // its writer holds the lock, so a sweep without it can unlink one
+        // between its write and its rename. A busy lock means a live writer;
+        // a stale temp file is skipped by every scan, and the next open that
+        // gets the lock removes it.
+        if let Some(_lock) = backend
             .lock_now(true)
-            .map_err(|e| Error::backend(op.clone(), e))?;
-        for entry in fs::read_dir(&backend.dir).map_err(|e| Error::backend(op.clone(), e))? {
-            let path = entry.map_err(|e| Error::backend(op.clone(), e))?.path();
-            if path.extension().is_some_and(|x| x == "tmp") {
-                fs::remove_file(&path).map_err(|e| Error::backend(op.clone(), e))?;
+            .map_err(|e| Error::backend(op.clone(), e))?
+        {
+            for entry in fs::read_dir(&backend.dir).map_err(|e| Error::backend(op.clone(), e))? {
+                let path = entry.map_err(|e| Error::backend(op.clone(), e))?.path();
+                if path.extension().is_some_and(|x| x == "tmp") {
+                    fs::remove_file(&path).map_err(|e| Error::backend(op.clone(), e))?;
+                }
             }
         }
         Ok(TypedStore::from_backend(

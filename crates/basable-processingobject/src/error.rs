@@ -10,7 +10,13 @@ use basable_core::BoxError;
 use crate::model::{NamespacedName, Ref};
 
 /// Why a store call failed.
+///
+/// Non-exhaustive: `Sql` and `CommitUnknown` exist only with the `postgres`
+/// feature, and Cargo unifies features across a build, so a match outside
+/// this crate ends in a wildcard arm and keeps compiling whichever backends
+/// the build enables.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// No envelope row exists for the reference.
     NotFound(Ref),

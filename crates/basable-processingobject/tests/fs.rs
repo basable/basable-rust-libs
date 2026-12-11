@@ -482,6 +482,28 @@ async fn a_worker_reconciles_through_the_file_store() {
     assert!(converged, "the worker converged the object");
 }
 
+#[tokio::test]
+async fn open_leaves_a_temp_file_alone_while_the_lock_is_held() {
+    let dir = TempDir::new();
+    drop(open(&dir.0));
+    let type_dir = dir.0.join("widget");
+    // Another process mid-write: it holds the type's lock and its temp file
+    // is not yet renamed.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(type_dir.join(".lock"))
+        .unwrap();
+    held.try_lock().unwrap();
+    let tmp = type_dir.join(".in-flight.tmp");
+    std::fs::write(&tmp, b"{}").unwrap();
+    drop(open(&dir.0));
+    assert!(tmp.exists(), "a write in flight keeps its temp file");
+    drop(held);
+    drop(open(&dir.0));
+    assert!(!tmp.exists(), "the next open with the lock sweeps it");
+}
+
 const CHILD_DIR: &str = "PO_FS_CHILD_DIR";
 
 /// Not a test of its own: the body of each child process of
