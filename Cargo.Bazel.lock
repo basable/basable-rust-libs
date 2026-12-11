@@ -2,7 +2,7 @@
   "binary_crates": [
     "connectrpc-codegen 0.9.0"
   ],
-  "checksum": "4f17e594c0dddb94e42921934bb384e3d0075d127086bb6560231b45066f387a",
+  "checksum": "21dbf7732242fcc200e3d0f6ddb182edb26c2ab7a2b2e055fe665a5540dd4ffb",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -1585,6 +1585,10 @@
     },
     "basable-processingobject 0.11.0": {
       "common_attrs": {
+        "crate_features": [
+          "default",
+          "postgres"
+        ],
         "deps": [
           {
             "id": "chrono 0.4.45",

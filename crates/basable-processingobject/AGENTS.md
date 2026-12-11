@@ -50,12 +50,36 @@ read model — public id, the immutable `NamespacedName`, labels,
 grants nothing: the claim token is not exposed, and there is no
 `claimed_by` column.
 
+## Backends (porting note 108)
+
+The store, the claim, the completion and the worker are written once over
+the sealed `Backend<S, T>` trait (`backend.rs`); a backend makes each step
+atomic and durable and owns the clock. The completion is a backend
+transaction (`CompletionTx`: `lock`, `write_status`, `delete`, `settle`,
+`commit`), so the decision after the lock — the second proof check, the
+token fence, superseded and woken, `resolve`, the settle — stays in
+`complete.rs`, once. Rules every backend keeps: the backend owns the clock
+(leases are passed as durations), the fence is the claim token only, and
+nothing remote runs under the lock.
+
+| Backend | Feature | Entry point | How it keeps the invariants |
+|---|---|---|---|
+| `Postgres<A: Adapter>` (`postgres.rs`) | `postgres`, the default | `TypedStore::bind(&pool, decl)` → `TypedStore<S, T, Postgres<A>>` | Every statement below, unchanged: transactions, `FOR UPDATE` / `SKIP LOCKED`, savepoints, the schema's constraints, `clock_timestamp()` |
+| `Fs` (`fs.rs`) | `fs` | `TypedStore::open(root, decl)` with `decl.adapter = Json` → `TypedStore<S, T, Fs>` | One JSON file per object at `<root>/<type>/<id>.json` (envelope, spec and status, so a rename commits all three: temp file, sync, rename, directory sync); one lock per type directory (`std::fs::File::try_lock`, polled, never held across remote I/O); the schema's checks as code (live-name uniqueness, generation order, the generated `due_at`); the host's clock, so one host only and no network filesystems; no teardown hook. `S` and `T` are serde types |
+
+A Postgres user names `TypedStore<S, T, Postgres<A>>` (and `Claim`,
+`Reconciler`, `Worker` likewise) where 0.11 had `A`; `bind`, `Adapter`,
+`Tx`, `Error::Sql`, `Error::CommitUnknown` and `SCHEDULE_PARKED_SQL` keep
+their paths. The file backend's errors are `Error::Backend` and
+`Error::BackendCommitUnknown`; `Error::is_commit_unknown` answers for both.
+
 ## The store
 
-`TypedStore<S, T, A>` (`store.rs`) is the per-type handle.
+`TypedStore<S, T, B>` (`store.rs`) is the per-type handle.
 `TypedStore::bind(&pool, decl)` validates the `ProcessingObjectType` and
 probes the database's registry and partition fail-fast, so a missing
-migration is a boot failure. The paths:
+migration is a boot failure. The paths, as the Postgres backend runs them
+(the file backend's shapes are in `fs.rs`'s module doc):
 
 | Path | Module | Transaction shape |
 |---|---|---|
@@ -239,7 +263,9 @@ jointly covering). Zero means "default" (note 18).
 One `Error` enum, matched on by kind (note 17): `NotFound`, `Deleting`,
 `NameTaken`, `Invariant`, `Fenced`, `InvalidConfig`, `Mutate`, `Sql { op,
 source }`, `CommitUnknown { op, source }` (every store write is safe to
-retry after it: a create adopts by id, the rest re-apply). Not to be
+retry after it: a create adopts by id, the rest re-apply); under the file
+backend `Backend { op, source }` and `BackendCommitUnknown { op, source }`
+in place of the last two. Not to be
 resurrected, as in Go: unfenced status writes, cross-type cascades, a
 generation-CAS `update_spec`, caller-supplied external ids, `Permanent`
 outcomes (`Settled` is the parked success), a process-wide store or type
@@ -255,12 +281,15 @@ platform's and has no port here.
 | `src/lib.rs` | The contract: the crate doc and the eight invariants; re-exports |
 | `src/model.rs` | `NamespacedName`, `Ref`, `Phase`, `Meta`, `Row`, `Object`, the schedule sentinels (invariant 1) |
 | `src/outcome.rs` | `Outcome<T>`, `Schedule`, the constructors and predicates |
-| `src/decl.rs` | `Adapter`, `ProcessingObjectType`, `Backoff`, `WorkerConfig` + `validated` |
-| `src/tx.rs` | `Tx`, the statements-only transaction |
+| `src/decl.rs` | `Adapter` (feature `postgres`), `ProcessingObjectType`, `Backoff`, `WorkerConfig` + `validated` |
+| `src/backend.rs` | `Backend`, `CompletionTx` and the step types (`NewObject`, `Created`, `Claimed`, `Locked`, `StatusWrite`, `Settle`, `Mutate`); the shared adoption check |
+| `src/postgres.rs` | `Postgres<A>`, `bind` and the registry probe, every SQL statement of the store, the claim, the status write and the completion (`PgCompletion`) |
+| `src/fs.rs` | `Fs`, `Json`, `open`, the file format, the type lock, `FsCompletion` |
+| `src/tx.rs` | `Tx`, the statements-only transaction (feature `postgres`) |
 | `src/error.rs` | `Error` |
-| `src/store.rs` | `TypedStore`, `bind`, `create`, `CreateOptions` |
+| `src/store.rs` | `TypedStore`, `create`, `CreateOptions` |
 | `src/store_mutate.rs` | `update_spec`, `mark_deleted`, `nudge` (invariants 2 and 6) |
-| `src/store_read.rs` | `read`, `read_many`, `attach_typed` (the typed-row load `read_many` and `list` share) |
+| `src/store_read.rs` | `read`, `read_many` |
 | `src/list.rs` | `ListQuery`, `Deleting`, `Cursor` + `InvalidCursor`, `Page`, `TypedStore::list`, `DEFAULT_LIST_LIMIT`, `MAX_LIST_LIMIT` |
 | `src/claim.rs` | `claim_batch`, `Claim`, `LeaseHandle`, `heartbeat`, the local proof, `LEASE` and `HEARTBEAT_INTERVAL` (invariant 4) |
 | `src/writestatus.rs` | `Claim::write_status` (invariant 3, mid-attempt) |
@@ -268,4 +297,7 @@ platform's and has no port here.
 | `src/wake.rs` | The in-process wake: `Wakes` (the store's registered workers, `signal`, the timer), the `Registration` guard, `Wake::for_next_pass` — all crate-internal |
 | `src/worker.rs` | `Reconciler`, `AfterComplete`, `NoAfterComplete`, `Worker`, `COMPLETION_TIMEOUT` |
 
-The conformance suite lives in `basable-processingobject-testkit`.
+The Postgres conformance suite lives in `basable-processingobject-testkit`;
+the file backend's is `tests/fs.rs` here, built on the `fs`-only target
+(`:basable_processingobject_fs`, no sqlx), including a two-process claim
+race that re-runs the test binary as two children.

@@ -31,9 +31,10 @@ use basable_core::{BoxError, Ctx};
 use tokio::sync::Notify;
 use tokio::task::{JoinError, JoinSet};
 
+use crate::backend::Backend;
 use crate::claim::{Claim, HEARTBEAT_INTERVAL};
 use crate::complete::Completion;
-use crate::decl::{Adapter, WorkerConfig};
+use crate::decl::WorkerConfig;
 use crate::error::Error;
 use crate::model::Object;
 use crate::outcome::Outcome;
@@ -62,12 +63,12 @@ const DELETING_ALARM_AGE: Duration = Duration::from_secs(30 * 60);
 /// shutdown or when a heartbeat is fenced. The worker enforces both by
 /// dropping the pass's future, so a reconciler need not poll the context;
 /// one that holds an external resource across the deadline should.
-pub trait Reconciler<S, T, A: Adapter<S, T>>: Send + Sync + 'static {
+pub trait Reconciler<S, T, B: Backend<S, T>>: Send + Sync + 'static {
     /// One pass. `Err` is the attempt's failure and resolves to `Retry`.
     fn reconcile(
         &self,
         ctx: &Ctx,
-        claim: &mut Claim<S, T, A>,
+        claim: &mut Claim<S, T, B>,
     ) -> impl Future<Output = Result<Outcome<T>, BoxError>> + Send;
 }
 
@@ -117,23 +118,23 @@ where
 
 /// Drives one processing object type on this replica, woken by writes
 /// through the store it was built with.
-pub struct Worker<S, T, A: Adapter<S, T>, R, F> {
-    inner: Arc<Inner<S, T, A, R, F>>,
+pub struct Worker<S, T, B: Backend<S, T>, R, F> {
+    inner: Arc<Inner<S, T, B, R, F>>,
 }
 
-struct Inner<S, T, A: Adapter<S, T>, R, F> {
-    store: TypedStore<S, T, A>,
+struct Inner<S, T, B: Backend<S, T>, R, F> {
+    store: TypedStore<S, T, B>,
     cfg: WorkerConfig,
     rec: R,
     after: F,
 }
 
-impl<S, T, A, R, F> Worker<S, T, A, R, F>
+impl<S, T, B, R, F> Worker<S, T, B, R, F>
 where
     S: Clone + Send + Sync + 'static,
     T: Clone + Send + Sync + 'static,
-    A: Adapter<S, T>,
-    R: Reconciler<S, T, A>,
+    B: Backend<S, T>,
+    R: Reconciler<S, T, B>,
     F: AfterComplete<S, T>,
 {
     /// Binds a typed store, its worker policy, and the type's reconciler.
@@ -141,11 +142,11 @@ where
     /// Give it a clone of the store the type's writers use: that sharing is
     /// what lets their writes wake it.
     pub fn new(
-        store: TypedStore<S, T, A>,
+        store: TypedStore<S, T, B>,
         cfg: WorkerConfig,
         rec: R,
         after: F,
-    ) -> Result<Worker<S, T, A, R, F>, Error> {
+    ) -> Result<Worker<S, T, B, R, F>, Error> {
         let cfg = cfg.validated()?;
         Ok(Worker {
             inner: Arc::new(Inner {
@@ -216,16 +217,16 @@ where
 /// a local queue, so the batch is capped by free slots; each attempt
 /// self-wakes the loop when its slot frees, so a due backlog drains at
 /// completion speed rather than one batch per poll interval.
-async fn scan_once<S, T, A, R, F>(
-    inner: &Arc<Inner<S, T, A, R, F>>,
+async fn scan_once<S, T, B, R, F>(
+    inner: &Arc<Inner<S, T, B, R, F>>,
     ctx: &Ctx,
     tasks: &mut JoinSet<()>,
     wake: &Arc<Notify>,
 ) where
     S: Clone + Send + Sync + 'static,
     T: Clone + Send + Sync + 'static,
-    A: Adapter<S, T>,
-    R: Reconciler<S, T, A>,
+    B: Backend<S, T>,
+    R: Reconciler<S, T, B>,
     F: AfterComplete<S, T>,
 {
     if ctx.is_done() {
@@ -288,15 +289,15 @@ fn log_join(name: &str, joined: Result<(), JoinError>) {
 /// Runs one claim to completion: heartbeat pump, panic-safe reconcile,
 /// fenced completion on a detached timeout, then `after_complete` for an
 /// identified committed outcome.
-async fn attempt<S, T, A, R, F>(
-    inner: &Arc<Inner<S, T, A, R, F>>,
+async fn attempt<S, T, B, R, F>(
+    inner: &Arc<Inner<S, T, B, R, F>>,
     run_ctx: &Ctx,
-    mut claim: Claim<S, T, A>,
+    mut claim: Claim<S, T, B>,
 ) where
     S: Clone + Send + Sync + 'static,
     T: Clone + Send + Sync + 'static,
-    A: Adapter<S, T>,
-    R: Reconciler<S, T, A>,
+    B: Backend<S, T>,
+    R: Reconciler<S, T, B>,
     F: AfterComplete<S, T>,
 {
     let start = Instant::now();
@@ -441,16 +442,16 @@ async fn attempt<S, T, A, R, F>(
 /// killing the replica's whole worker. The pass's future is dropped at the
 /// deadline or on cancellation, so a stuck reconciler cannot hold the claim
 /// past its budget.
-async fn reconcile_safely<S, T, A, R, F>(
-    inner: &Inner<S, T, A, R, F>,
+async fn reconcile_safely<S, T, B, R, F>(
+    inner: &Inner<S, T, B, R, F>,
     ctx: &Ctx,
-    claim: &mut Claim<S, T, A>,
+    claim: &mut Claim<S, T, B>,
 ) -> Result<Outcome<T>, BoxError>
 where
     S: Clone + Send + Sync + 'static,
     T: Clone + Send + Sync + 'static,
-    A: Adapter<S, T>,
-    R: Reconciler<S, T, A>,
+    B: Backend<S, T>,
+    R: Reconciler<S, T, B>,
     F: AfterComplete<S, T>,
 {
     let budget = ctx

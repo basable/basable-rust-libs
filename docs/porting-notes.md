@@ -1311,3 +1311,78 @@ of it changed, in the crates and in the templates:
     transaction. What differs on purpose: Go's `Batches` methods take the pool,
     since `Querier` only existed to pass the commit's transaction, and
     `CommitOutcome` went back to a plain integer without its rejection.
+
+## After 0.11.0
+
+107. **The messenger names no runtime (2026-12-11).** Through 0.11.0 the
+    generated messenger implemented `basable_app::Components` (note 83), so
+    a project that used the messenger's typed routes without basable-app
+    still depended on basable-app and through it on sqlx, axum, the
+    pubsub bus and the OpenTelemetry SDK. Go has no counterpart: its
+    `CollectWorkers` is in `main`, and the messenger package is routes
+    only. Now `basable-messenger` carries three traits, `Runtime` (what a
+    runtime collects from one component, its `Loops` type),
+    `ComponentLoops<R, C>` (how the runtime reads a component of type `C`
+    held by router `R`) and `Components<Rt>` (the list), and the generator
+    emits `impl<Rt> basable_messenger::Components<Rt> for AppMessenger
+    where Rt: Runtime + ComponentLoops<Self, catalog::Catalog> + …`, one
+    bound and one entry per component, as before in `routing.yaml` order
+    and named as there. basable-app is one runtime: `AppRuntime`, with
+    `Loops = basable_app::Loops` and `impl<R, C: Component<R>>
+    ComponentLoops<R, C> for AppRuntime`; the impl sits on the runtime's
+    own marker because the other direction, every `basable_app::Component`
+    also a messenger trait, is a blanket impl of a foreign trait over an
+    uncovered type parameter (E0210). `basable_messenger::NoLoops`
+    collects nothing, for a project that starts its own loops. A
+    component without a `Component` impl is still E0277, now at
+    `Serve::components` (the first place that asks for `AppRuntime`)
+    rather than in the messenger crate, pinned in `tests/messenger/cyclic`.
+    What a tenant sees: its `Component` impls and `Loops` builders do not
+    change, `main.rs`'s `.components(router)` does not change, and the
+    generated `messenger` crate no longer needs basable-app in its
+    dependencies (it may keep it). Removed, a break against 0.11.0:
+    `basable_app::Components`; code that called `router.loops()` through
+    it names the runtime, `<AppMessenger as
+    basable_messenger::Components<AppRuntime>>::loops(router)`. Added:
+    `basable_app::AppRuntime`, the three messenger traits and `NoLoops`;
+    basable-app now depends on basable-messenger, which still depends on
+    nothing.
+
+108. **The store is written once over a backend, and a file backend joins
+    Postgres (2026-12-11).** Go's `processingobject` is Postgres through
+    and through, and so was the port. A tool that runs on one machine — a
+    local daemon, a CLI — wants the same claims, leases, fencing, retries
+    and worker without a database. Now the store's logic (validation, the
+    claim and its local proof, `resolve`, the settle, the worker, the
+    wake) is written once over a sealed `Backend<S, T>` trait, and a
+    backend only makes each step atomic and durable and owns the clock. The
+    completion is a backend transaction (`CompletionTx`: `lock`,
+    `write_status`, `delete`, `settle`, `commit`), so everything decided
+    after the lock — the second proof check, the token fence, superseded
+    and woken, the retry budget, the teardown fallback — stays in
+    `complete.rs`, and the status write gets the proof check as a closure
+    the backend calls under its lock. Three rules every backend keeps: the
+    backend owns the clock (leases are durations; the local proof is taken
+    before the call, as before), the fence is the claim token only (a
+    superseded or woken attempt still writes, as before), and nothing
+    remote runs under the lock. `Postgres<A>` (feature `postgres`, the
+    default) runs exactly the statements of 0.11; the conformance suites
+    pass unchanged. `Fs` (feature `fs`) keeps one JSON file per object
+    under `<root>/<type>/`, so envelope, spec and status commit together by
+    one rename; one advisory lock per type directory serializes every step
+    of every process on the host; the schema's checks are code; the host's
+    clock makes it one host only. It has no teardown hook (no typed tables
+    to keep evidence in): a confirmed `Delete` removes the file. What a
+    Postgres tenant sees: `TypedStore<S, T, A>` becomes `TypedStore<S, T,
+    Postgres<A>>`, and `Claim`, `Reconciler` and `Worker` likewise (a
+    blanket `Backend` impl for every `Adapter` beside a second backend type
+    is refused by coherence, so the type parameter names the backend);
+    `bind`, `Adapter`, `Tx`, `Error::Sql`, `Error::CommitUnknown`, `.Store`
+    aliases and every call site keep working. The scaffold's
+    `types/<t>/mod.rs` and `reconciler.rs` templates change with it.
+    Added: `Backend`, `CompletionTx` and their step types (module
+    `backend`), `Postgres`, `Fs`, `Json`, `TypedStore::open`,
+    `Error::Backend`, `Error::BackendCommitUnknown`. The `Sql` and
+    `CommitUnknown` variants and `Error::sqlx` exist only with the
+    `postgres` feature, so an exhaustive match on `Error` names the two new
+    variants. The crate's MSRV is 1.89 (`File::try_lock`).

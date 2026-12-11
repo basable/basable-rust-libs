@@ -1,12 +1,14 @@
 //! The orderly topology over the generated crates: a 1:1 request chain
 //! through three nanoservices, a void fan-out in declaration order, an
 //! error crossing a route, the composition root's accessors, and every
-//! component's loops through the generated `Components` impl.
+//! component's loops through the generated `Components` impl, under
+//! basable-app's runtime and under `NoLoops`.
 
 use std::sync::{Arc, Mutex};
 
-use basable_app::Components;
+use basable_app::AppRuntime;
 use basable_core::{Code, Ctx};
+use basable_messenger::{Components, NoLoops};
 use interfaces::ApiSender;
 use messages::*;
 use messenger::AppMessenger;
@@ -93,8 +95,7 @@ async fn the_router_is_shared_by_concurrent_requests() {
 #[test]
 fn every_component_hands_over_its_loops_under_its_routing_name() {
     let (router, _) = router();
-    let loops: Vec<(&str, String)> = router
-        .loops()
+    let loops: Vec<(&str, String)> = <AppMessenger as Components<AppRuntime>>::loops(router)
         .into_iter()
         .map(|(name, loops)| (name, format!("{loops:?}")))
         .collect();
@@ -107,6 +108,21 @@ fn every_component_hands_over_its_loops_under_its_routing_name() {
             ("order", r#"["sweep_abandoned"]"#.to_string()),
             ("notifier", "[]".to_string()),
             ("api", "[]".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn without_basable_app_the_same_router_lists_every_component_and_collects_nothing() {
+    let (router, _) = router();
+    let loops = <AppMessenger as Components<NoLoops>>::loops(router);
+    assert_eq!(
+        loops,
+        vec![
+            ("catalog", ()),
+            ("order", ()),
+            ("notifier", ()),
+            ("api", ())
         ]
     );
 }

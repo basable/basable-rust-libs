@@ -10,11 +10,13 @@
 //!   handles anything, a `<Pascal>Handler<R: <Pascal>Routes>` trait with one
 //!   `handle_<snake message>` per handled message; and `source::<Pascal>`,
 //!   the marker that keys the routes of each nanoservice.
-//! - `messenger` (depends on every nanoservice crate and `basable-app`):
-//!   the concrete router holding every nanoservice's component
-//!   (`<name>::<Pascal>`) as a private field, `new` in declaration order,
-//!   one accessor per field, the `basable_app::Components` impl listing
-//!   every component's loops under its name, and one `Route` impl per
+//! - `messenger` (depends on every nanoservice crate and
+//!   `basable-messenger`, not on any runtime): the concrete router holding
+//!   every nanoservice's component (`<name>::<Pascal>`) as a private field,
+//!   `new` in declaration order, one accessor per field, the
+//!   `basable_messenger::Components<Rt>` impl listing every component's
+//!   loops under its name for each runtime `Rt` that can read every
+//!   component type, and one `Route` impl per
 //!   declared `(source, message)` pair, boxed on the routes the cycle
 //!   analysis chose. This crate only emits the text: it depends on nothing
 //!   in the workspace.
@@ -346,13 +348,17 @@ fn messenger(a: &Analysis<'_>) -> TokenStream {
         }
     });
     // Every component, sends-only ones included: one may own tickers, and
-    // Rust cannot ask at run time whether it does, so each implements
-    // `Component` and the default is no loops. An array, not `vec!`:
-    // prettyplease prints a macro's tokens unformatted.
+    // Rust cannot ask at run time whether it does, so the runtime must read
+    // each one (basable-app's `Component` defaults to no loops). An array,
+    // not `vec!`: prettyplease prints a macro's tokens unformatted.
+    let component_bounds = a.spec.nanoservices.iter().map(|n| {
+        let (_, ty) = component(n);
+        quote!(+ ::basable_messenger::ComponentLoops<Self, #ty>)
+    });
     let component_loops = a.spec.nanoservices.iter().map(|n| {
-        let (field, _) = component(n);
+        let (field, ty) = component(n);
         let label = &n.name;
-        quote!((#label, ::basable_app::Component::<Self>::loops(&self.#field, self)),)
+        quote!((#label, <Rt as ::basable_messenger::ComponentLoops<Self, #ty>>::loops(&self.#field, self)),)
     });
     let sync_checks = a.spec.nanoservices.iter().map(|n| {
         let (_, ty) = component(n);
@@ -365,7 +371,7 @@ fn messenger(a: &Analysis<'_>) -> TokenStream {
         .map(|key| route_impl(a, &types, &name, &key));
 
     let struct_doc = doc(format!(
-        " The router: every nanoservice's component, one `Route` impl per declared `(source, message)` pair, and the `basable_app::Components` impl that hands the app every component's loops. Fields are private, so a handler holding `&{}` reaches only its own sender.",
+        " The router: every nanoservice's component, one `Route` impl per declared `(source, message)` pair, and the `basable_messenger::Components` impl that hands a runtime (basable-app, or `basable_messenger::NoLoops`) every component's loops. Fields are private, so a handler holding `&{}` reaches only its own sender.",
         a.spec.messenger.name
     ));
 
@@ -389,9 +395,12 @@ fn messenger(a: &Analysis<'_>) -> TokenStream {
             #(#accessors)*
         }
 
-        /// Every component's loops, one entry per nanoservice in `routing.yaml` order and named as there: what `basable_app::Serve::components` registers, each loop as `<name>/<loop>`. A component that owns no loops takes `Component`'s default.
-        impl ::basable_app::Components for #name {
-            fn loops(&'static self) -> Vec<(&'static str, ::basable_app::Loops)> {
+        /// Every component's loops, one entry per nanoservice in `routing.yaml` order and named as there, for every runtime that can read each component: under basable-app, what `Serve::components` registers, each loop as `<name>/<loop>`.
+        impl<Rt> ::basable_messenger::Components<Rt> for #name
+        where
+            Rt: ::basable_messenger::Runtime #(#component_bounds)*,
+        {
+            fn loops(&'static self) -> Vec<(&'static str, Rt::Loops)> {
                 Vec::from([#(#component_loops)*])
             }
         }
@@ -639,25 +648,56 @@ mod tests {
             Crate::Messenger,
         );
         assert!(
-            text.contains("impl ::basable_app::Components for Messenger {"),
+            text.contains("impl<Rt> ::basable_messenger::Components<Rt> for Messenger"),
             "{text}"
         );
         assert!(
-            text.contains("fn loops(&'static self) -> Vec<(&'static str, ::basable_app::Loops)>"),
+            text.contains("fn loops(&'static self) -> Vec<(&'static str, Rt::Loops)>"),
             "{text}"
         );
         // Every component, the sends-only `api` and the one nobody sends to
-        // included, in declaration order.
-        let entries: Vec<usize> = ["api", "catalog", "order_ops"]
-            .iter()
-            .map(|n| {
-                text.find(&format!(
-                    "(\"{n}\", ::basable_app::Component::<Self>::loops(&self.{n}, self))"
-                ))
+        // included, in declaration order: once as a bound on the runtime,
+        // once as an entry.
+        for (n, ty) in [
+            ("api", "api::Api"),
+            ("catalog", "catalog::Catalog"),
+            ("order_ops", "order_ops::OrderOps"),
+        ] {
+            assert!(
+                text.contains(&format!(
+                    "+ ::basable_messenger::ComponentLoops<Self, {ty}>"
+                )),
+                "no bound for {n}:\n{text}"
+            );
+        }
+        // prettyplease breaks a long entry over lines, so compare without
+        // whitespace (and so without its trailing commas' placement).
+        let squeezed: String = text.split_whitespace().collect();
+        let entries: Vec<usize> = [
+            ("api", "api::Api"),
+            ("catalog", "catalog::Catalog"),
+            ("order_ops", "order_ops::OrderOps"),
+        ]
+        .iter()
+        .map(|(n, ty)| {
+            let entry = format!(
+                "(\"{n}\",<Rtas::basable_messenger::ComponentLoops<Self,{ty},>>::loops(&self.{n},self),)"
+            );
+            squeezed
+                .find(&entry)
                 .unwrap_or_else(|| panic!("no entry for {n}:\n{text}"))
-            })
-            .collect();
+        })
+        .collect();
         assert!(entries.is_sorted(), "{entries:?}\n{text}");
+    }
+
+    #[test]
+    fn the_messenger_names_no_runtime() {
+        let text = emitted(
+            "nanoservices:\n  - name: api\n    sends:\n      - { message: Ping, response: R }\n  - name: catalog\n    handles:\n      - { message: Ping, response: R }\n",
+            Crate::Messenger,
+        );
+        assert!(!text.contains("basable_app"), "{text}");
     }
 
     #[test]

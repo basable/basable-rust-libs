@@ -72,7 +72,6 @@ rust_library(
         ":b",
         ":interfaces",
         ":messages",
-        "//crates/basable-app:basable_app",
         "//crates/basable-core:basable_core",
         "//crates/basable-messenger:basable_messenger",
     ],

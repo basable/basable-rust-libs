@@ -1,15 +1,17 @@
 //! A processing-object type's declaration — its identity in the type
-//! registry and the [`Adapter`] through which the framework reads and
-//! writes the type's spec and status tables — and [`WorkerConfig`], the
-//! reconcile and runtime policy supplied where the type's worker is
-//! registered. The declaration is a constant; everything tunable lives in
-//! the config.
+//! registry and its mapping onto storage: under the Postgres backend the
+//! `Adapter` through which the framework reads and writes the type's spec
+//! and status tables, under the file backend `crate::fs::Json` — and
+//! [`WorkerConfig`], the reconcile and runtime policy supplied where the
+//! type's worker is registered. The declaration is a constant; everything
+//! tunable lives in the config.
 //!
 //! The adapter is a dumb column mapper, the payoff of invariant 3: every
 //! status write the framework issues is fenced identically, so the adapter
 //! never needs to know who is writing — no provenance flags, no conditional
 //! guards, no monotonic merges.
 
+#[cfg(feature = "postgres")]
 use std::future::Future;
 use std::time::Duration;
 
@@ -18,7 +20,9 @@ use basable_core::names::{validate_public_id_prefix, validate_type_name};
 use uuid::Uuid;
 
 use crate::error::Error;
+#[cfg(feature = "postgres")]
 use crate::model::{Object, Ref, Row};
+#[cfg(feature = "postgres")]
 use crate::tx::Tx;
 
 /// Maps one type's spec and status onto its typed tables. Every method runs
@@ -36,6 +40,7 @@ use crate::tx::Tx;
 /// and left alone by a value without the part, since whether an object has
 /// the part is a fact about the object, not the writer (the crate guide's
 /// adapter section; the conformance type's `OrderStatus` is the shape).
+#[cfg(feature = "postgres")]
 pub trait Adapter<S, T>: Send + Sync + 'static {
     /// Inserts the typed spec row at create, in the envelope's transaction.
     fn insert_spec(
@@ -97,11 +102,11 @@ pub trait Adapter<S, T>: Send + Sync + 'static {
     }
 }
 
-/// One reconciled type: registry identity plus the typed-table adapter,
+/// One reconciled type: registry identity plus its storage mapping,
 /// nothing else. It is a constant — no field varies by environment or
 /// replica; policy lives in [`WorkerConfig`].
 #[derive(Debug, Clone)]
-pub struct ProcessingObjectType<S, T, A: Adapter<S, T>> {
+pub struct ProcessingObjectType<S, T, A> {
     /// The registry name, matching the type's row in
     /// `processing_object_type` and the partition `processing_object_<name>`
     /// in the nanoservice's schema. Lowercase snake_case, at most 64
@@ -113,13 +118,14 @@ pub struct ProcessingObjectType<S, T, A: Adapter<S, T>> {
     /// The prefix of the type's public ids (`external_id` is
     /// `publicid::encode(prefix, id)`). Lowercase letters only.
     pub public_id_prefix: &'static str,
-    /// The typed-table mapper.
+    /// The storage mapping: the type's Postgres `Adapter`, or `fs::Json`
+    /// under the file backend.
     pub adapter: A,
     #[doc(hidden)]
     pub _marker: std::marker::PhantomData<fn() -> (S, T)>,
 }
 
-impl<S, T, A: Adapter<S, T>> ProcessingObjectType<S, T, A> {
+impl<S, T, A> ProcessingObjectType<S, T, A> {
     /// A declaration.
     pub fn new(
         name: &'static str,
@@ -153,6 +159,7 @@ impl<S, T, A: Adapter<S, T>> ProcessingObjectType<S, T, A> {
 
     /// The partition table of this type in its nanoservice's schema. The
     /// name passed validation, so it is safe to interpolate.
+    #[cfg(feature = "postgres")]
     pub(crate) fn partition(&self) -> String {
         format!("processing_object_{}", self.name)
     }

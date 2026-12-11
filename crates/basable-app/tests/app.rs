@@ -10,8 +10,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use basable_app::{APP_POOL_CONNECTIONS, App, Component, Components, Config, Error, Loops, Ticker};
+use basable_app::{APP_POOL_CONNECTIONS, App, AppRuntime, Component, Config, Error, Loops, Ticker};
 use basable_db::{Nanoservice, Stateful};
+use basable_messenger::Components;
 use basable_processingobject::{NoAfterComplete, Ref, TypedStore, Worker, WorkerConfig};
 use basable_processingobject_testkit::{
     Conformance, ConformanceStore, ExampleReconciler, Gate, Hook, Spec, Status, WidgetSim,
@@ -28,7 +29,7 @@ struct Messenger(Vec<Named>);
 
 type Named = (&'static str, Box<dyn Component<Messenger>>);
 
-impl Components for Messenger {
+impl Components<AppRuntime> for Messenger {
     fn loops(&'static self) -> Vec<(&'static str, Loops)> {
         self.0
             .iter()

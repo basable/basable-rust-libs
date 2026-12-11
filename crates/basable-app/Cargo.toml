@@ -15,6 +15,7 @@ basable-auth = { workspace = true }
 basable-connect = { workspace = true }
 basable-core = { workspace = true }
 basable-db = { workspace = true }
+basable-messenger = { workspace = true }
 basable-processingobject = { workspace = true }
 basable-pubsub = { workspace = true }
 axum = { workspace = true }

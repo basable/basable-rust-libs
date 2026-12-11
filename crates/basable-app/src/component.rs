@@ -9,7 +9,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use basable_core::Ctx;
-use basable_processingobject::{Adapter, AfterComplete, Reconciler, Worker};
+use basable_processingobject::{AfterComplete, Backend, Reconciler, Worker};
 
 use crate::ticker::Ticker;
 
@@ -41,7 +41,7 @@ impl Loops {
     where
         S: Clone + Send + Sync + 'static,
         T: Clone + Send + Sync + 'static,
-        A: Adapter<S, T>,
+        A: Backend<S, T>,
         R: Reconciler<S, T, A>,
         F: AfterComplete<S, T>,
     {
@@ -101,11 +101,23 @@ pub trait Component<R>: Send + Sync + 'static {
     }
 }
 
-/// Every component of the app with its loops, one entry per component,
-/// named as in `routing.yaml`. The generated messenger implements it over
-/// the components it holds; [`Serve::components`](crate::Serve::components)
-/// registers what it returns.
-pub trait Components: Send + Sync + 'static {
-    /// Each component's name and loops, in `routing.yaml` order.
-    fn loops(&'static self) -> Vec<(&'static str, Loops)>;
+/// basable-app as a messenger runtime: what it collects from each
+/// component is that component's [`Loops`], read through [`Component`].
+/// The generated messenger implements
+/// `basable_messenger::Components<AppRuntime>` whenever every component it
+/// holds implements [`Component`];
+/// [`Serve::components`](crate::Serve::components) registers what it
+/// returns. A component without a [`Component`] impl fails the build at
+/// that call (E0277).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AppRuntime;
+
+impl basable_messenger::Runtime for AppRuntime {
+    type Loops = Loops;
+}
+
+impl<R, C: Component<R>> basable_messenger::ComponentLoops<R, C> for AppRuntime {
+    fn loops(component: &'static C, router: &'static R) -> Loops {
+        component.loops(router)
+    }
 }

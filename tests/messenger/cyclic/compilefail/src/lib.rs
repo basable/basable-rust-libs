@@ -111,14 +111,16 @@
 //! # A component without a `Component` impl does not compile
 //!
 //! Rust cannot ask at run time whether a component owns loops, so the
-//! generated `Components` impl asks every component, and one that does not
-//! implement `basable_app::Component` fails the messenger's build naming it
-//! (E0277), never a loop silently missing at run time. Here as the
+//! generated `Components` impl asks the runtime about every component, and
+//! under basable-app (`AppRuntime`) one that does not implement
+//! `basable_app::Component` fails the build where the app asks for the
+//! loops (E0277), never a loop silently missing at run time. Here as the
 //! generator writes it, with `Forgetful` implementing nothing:
 //!
 //! ```compile_fail,E0277
 //! use std::sync::{Arc, Mutex};
-//! use basable_app::{Component, Components, Loops};
+//! use basable_app::AppRuntime;
+//! use basable_messenger::{ComponentLoops, Components, Runtime};
 //!
 //! pub struct Forgetful;
 //!
@@ -127,11 +129,14 @@
 //!     forgetful: Forgetful,
 //! }
 //!
-//! impl Components for Router {
-//!     fn loops(&'static self) -> Vec<(&'static str, Loops)> {
+//! impl<Rt> Components<Rt> for Router
+//! where
+//!     Rt: Runtime + ComponentLoops<Self, a::A> + ComponentLoops<Self, Forgetful>,
+//! {
+//!     fn loops(&'static self) -> Vec<(&'static str, Rt::Loops)> {
 //!         Vec::from([
-//!             ("a", Component::<Self>::loops(&self.a, self)),
-//!             ("forgetful", Component::<Self>::loops(&self.forgetful, self)),
+//!             ("a", <Rt as ComponentLoops<Self, a::A>>::loops(&self.a, self)),
+//!             ("forgetful", <Rt as ComponentLoops<Self, Forgetful>>::loops(&self.forgetful, self)),
 //!         ])
 //!     }
 //! }
@@ -141,7 +146,7 @@
 //!         a: a::A::new(Arc::new(Mutex::new(Vec::new()))),
 //!         forgetful: Forgetful,
 //!     }));
-//!     let _ = router.loops();
+//!     let _ = <Router as Components<AppRuntime>>::loops(router);
 //! }
 //! ```
 //!
@@ -149,7 +154,8 @@
 //!
 //! ```
 //! use std::sync::{Arc, Mutex};
-//! use basable_app::{Component, Components, Loops};
+//! use basable_app::{AppRuntime, Component};
+//! use basable_messenger::{ComponentLoops, Components, Runtime};
 //!
 //! pub struct Forgetful;
 //!
@@ -160,11 +166,14 @@
 //!     forgetful: Forgetful,
 //! }
 //!
-//! impl Components for Router {
-//!     fn loops(&'static self) -> Vec<(&'static str, Loops)> {
+//! impl<Rt> Components<Rt> for Router
+//! where
+//!     Rt: Runtime + ComponentLoops<Self, a::A> + ComponentLoops<Self, Forgetful>,
+//! {
+//!     fn loops(&'static self) -> Vec<(&'static str, Rt::Loops)> {
 //!         Vec::from([
-//!             ("a", Component::<Self>::loops(&self.a, self)),
-//!             ("forgetful", Component::<Self>::loops(&self.forgetful, self)),
+//!             ("a", <Rt as ComponentLoops<Self, a::A>>::loops(&self.a, self)),
+//!             ("forgetful", <Rt as ComponentLoops<Self, Forgetful>>::loops(&self.forgetful, self)),
 //!         ])
 //!     }
 //! }
@@ -174,6 +183,6 @@
 //!         a: a::A::new(Arc::new(Mutex::new(Vec::new()))),
 //!         forgetful: Forgetful,
 //!     }));
-//!     assert_eq!(router.loops().len(), 2);
+//!     assert_eq!(<Router as Components<AppRuntime>>::loops(router).len(), 2);
 //! }
 //! ```

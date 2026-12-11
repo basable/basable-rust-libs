@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use basable_core::{BoxError, Ctx};
 use basable_processingobject::{
-    Claim, NoAfterComplete, Outcome, Reconciler as ReconcilerTrait, Worker, WorkerConfig,
+    Claim, NoAfterComplete, Outcome, Postgres, Reconciler as ReconcilerTrait, Worker, WorkerConfig,
 };
 
 use super::{Adapter, Spec, Status};
@@ -31,11 +31,11 @@ pub struct Reconciler<R: 'static> {
     pub(crate) this: &'static Order,
 }
 
-impl<R> ReconcilerTrait<Spec, Status, Adapter> for Reconciler<R>
+impl<R> ReconcilerTrait<Spec, Status, Postgres<Adapter>> for Reconciler<R>
 where
     R: interfaces::OrderRoutes + Send + Sync + 'static,
 {
-    async fn reconcile(&self, ctx: &Ctx, claim: &mut Claim<Spec, Status, Adapter>) -> Result<Outcome<Status>, BoxError> {
+    async fn reconcile(&self, ctx: &Ctx, claim: &mut Claim<Spec, Status, Postgres<Adapter>>) -> Result<Outcome<Status>, BoxError> {
         if claim.object.meta.deleting() {
             return self.reconcile_deleting(ctx, claim).await;
         }
@@ -63,7 +63,7 @@ impl<R> Reconciler<R>
 where
     R: interfaces::OrderRoutes + Send + Sync + 'static,
 {
-    async fn reconcile_deleting(&self, _ctx: &Ctx, _claim: &mut Claim<Spec, Status, Adapter>) -> Result<Outcome<Status>, BoxError> {
+    async fn reconcile_deleting(&self, _ctx: &Ctx, _claim: &mut Claim<Spec, Status, Postgres<Adapter>>) -> Result<Outcome<Status>, BoxError> {
         // TODO: re-drive the teardown, then CONFIRM absence (a lookup); only
         // then `Outcome::delete()` (or `Outcome::settled(..)` for a
         // tombstone). Anything else is a loud `Outcome::retry`.
@@ -74,7 +74,7 @@ where
 /// The worker this nanoservice's `loops()` (lib.rs) runs for this type: one
 /// per replica, identical policy everywhere. The app starts it and joins it
 /// on shutdown.
-pub fn worker<R>(router: &'static R, this: &'static Order) -> Worker<Spec, Status, Adapter, Reconciler<R>, NoAfterComplete>
+pub fn worker<R>(router: &'static R, this: &'static Order) -> Worker<Spec, Status, Postgres<Adapter>, Reconciler<R>, NoAfterComplete>
 where
     R: interfaces::OrderRoutes + Send + Sync + 'static,
 {

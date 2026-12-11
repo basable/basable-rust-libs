@@ -247,6 +247,7 @@ dependencies = [
  "basable-connect",
  "basable-core",
  "basable-db",
+ "basable-messenger",
  "basable-processingobject",
  "basable-pubsub",
  "opentelemetry",
@@ -1907,7 +1908,6 @@ version = "0.1.0"
 dependencies = [
  "accounting",
  "api",
- "basable-app",
  "basable-core",
  "basable-messenger",
  "basable-messenger-gen",

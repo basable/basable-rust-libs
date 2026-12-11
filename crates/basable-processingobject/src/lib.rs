@@ -14,6 +14,22 @@
 //! [`Reconciler`] over claimed attempts on one replica, woken in process
 //! by writes through its store and polling for everything else.
 //!
+//! # Backends
+//!
+//! The store is written once over a [`Backend`] (the `backend` module,
+//! porting note 108), and each backend keeps the invariants below by its
+//! own means:
+//!
+//! - `postgres` (the default feature): the nanoservice's envelope
+//!   partition and typed tables, through the type's `Adapter`
+//!   (`TypedStore::bind`). Transactions, row locks and the schema's
+//!   constraints; the database's clock.
+//! - `fs` (an optional feature): one JSON file per object under a directory
+//!   for the type (`TypedStore::open`), for processes on a single host.
+//!   One lock per type directory, one file holding envelope, spec and
+//!   status so a rename commits all three, and the schema's checks as code;
+//!   the host's clock. Not for network filesystems.
+//!
 //! # Invariants
 //!
 //! 1. The envelope owns identity, desired-state generation, scheduling,
@@ -62,25 +78,36 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+pub mod backend;
 mod claim;
 mod complete;
 pub mod decl;
 mod error;
+#[cfg(feature = "fs")]
+pub mod fs;
 mod list;
 mod model;
 mod outcome;
+#[cfg(feature = "postgres")]
+pub mod postgres;
 mod store;
 mod store_mutate;
 mod store_read;
+#[cfg(feature = "postgres")]
 mod tx;
 mod wake;
 mod worker;
 mod writestatus;
 
+pub use backend::Backend;
 pub use claim::{Claim, HEARTBEAT_INTERVAL, LEASE, LeaseHandle};
 pub use complete::Completion;
-pub use decl::{Adapter, Backoff, ProcessingObjectType, WorkerConfig};
+#[cfg(feature = "postgres")]
+pub use decl::Adapter;
+pub use decl::{Backoff, ProcessingObjectType, WorkerConfig};
 pub use error::Error;
+#[cfg(feature = "fs")]
+pub use fs::{Fs, Json};
 pub use list::{
     Cursor, DEFAULT_LIST_LIMIT, Deleting, InvalidCursor, ListQuery, MAX_LIST_LIMIT, Page,
 };
@@ -89,6 +116,9 @@ pub use model::{
     SCHEDULE_PARKED_SQL,
 };
 pub use outcome::{Outcome, Schedule};
+#[cfg(feature = "postgres")]
+pub use postgres::Postgres;
 pub use store::{CreateOptions, TypedStore};
+#[cfg(feature = "postgres")]
 pub use tx::Tx;
 pub use worker::{AfterComplete, COMPLETION_TIMEOUT, NoAfterComplete, Reconciler, Worker};

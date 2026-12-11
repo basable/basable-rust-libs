@@ -10,7 +10,8 @@
   ones, `<component>/<loop>`). A component's loops are its own: it
   implements `basable_app::Component` and lists its workers and tickers in
   `loops()` (a plain executor keeps the default, none); the generated
-  messenger implements `Components` over every component in `routing.yaml`.
+  messenger implements `basable_messenger::Components<AppRuntime>` over
+  every component in `routing.yaml`.
   Tracing is JSON to stdout.
 - **`basable-db`** — `Nanoservice`/`Stateful` markers, `NanoPool<N>` (a pool
   for a nanoservice that owns nothing is a compile error), `MigratorPool`

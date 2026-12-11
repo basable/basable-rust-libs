@@ -1,9 +1,16 @@
 load("@crates//:defs.bzl", "all_crate_deps")
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
+# The crate with both backends: what basable-app, the testkit and every
+# nanoservice depend on. Cargo's default is `postgres` alone; `fs` is
+# additive.
 rust_library(
     name = "basable_processingobject",
     srcs = glob(["src/**/*.rs"]),
+    crate_features = [
+        "fs",
+        "postgres",
+    ],
     crate_name = "basable_processingobject",
     visibility = ["//visibility:public"],
     deps = [
@@ -11,15 +18,61 @@ rust_library(
         "//crates/basable-db:basable_db",
         "//crates/basable-externaleffect:basable_externaleffect",
         "//crates/basable-publicid:basable_publicid",
+        "@crates//:serde",
     ] + all_crate_deps(normal = True),
 )
 
+# The file backend alone, as a single-host tool depends on it
+# (`default-features = false, features = ["fs"]`): it must build with no
+# sqlx and no basable-db anywhere in its dependencies.
+rust_library(
+    name = "basable_processingobject_fs",
+    srcs = glob(["src/**/*.rs"]),
+    crate_features = ["fs"],
+    crate_name = "basable_processingobject",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//crates/basable-core:basable_core",
+        "//crates/basable-externaleffect:basable_externaleffect",
+        "//crates/basable-publicid:basable_publicid",
+        "@crates//:chrono",
+        "@crates//:serde",
+        "@crates//:serde_json",
+        "@crates//:tokio",
+        "@crates//:tracing",
+        "@crates//:uuid",
+    ],
+)
+
 # The crate's own #[cfg(test)] modules: the pure half (outcome, declaration,
-# backoff, the read model's helpers). Everything against a database lives
-# in basable-processingobject-testkit's suites, which depend on this crate.
+# backoff, the read model's helpers, the file backend's envelope rules).
+# Everything against a database lives in basable-processingobject-testkit's
+# suites, which depend on this crate.
 rust_test(
     name = "basable_processingobject_test",
     crate = ":basable_processingobject",
     compile_data = ["tests/fixtures/backoff_go.txt"],
+    crate_features = [
+        "fs",
+        "postgres",
+    ],
     deps = all_crate_deps(normal_dev = True),
+)
+
+# The file backend against the framework's contract, built on the fs-only
+# library so the suite proves the backend needs no database. Its
+# two-process scenario re-runs this binary as two children.
+rust_test(
+    name = "fs",
+    srcs = ["tests/fs.rs"],
+    crate_root = "tests/fs.rs",
+    deps = [
+        ":basable_processingobject_fs",
+        "//crates/basable-core:basable_core",
+        "@crates//:chrono",
+        "@crates//:serde",
+        "@crates//:serde_json",
+        "@crates//:tokio",
+        "@crates//:uuid",
+    ],
 )

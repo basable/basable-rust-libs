@@ -79,7 +79,6 @@ rust_library(
         ":messages",
         ":notifier",
         ":order",
-        "//crates/basable-app:basable_app",
         "//crates/basable-core:basable_core",
         "//crates/basable-messenger:basable_messenger",
     ],
@@ -99,6 +98,7 @@ rust_test(
         ":order",
         "//crates/basable-app:basable_app",
         "//crates/basable-core:basable_core",
+        "//crates/basable-messenger:basable_messenger",
         "@crates//:tokio",
     ],
 )
