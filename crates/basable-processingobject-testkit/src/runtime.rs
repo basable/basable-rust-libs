@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use basable_core::{BoxError, Ctx};
 use basable_processingobject::{
-    Adapter, AfterComplete, Error, Outcome, Reconciler, TypedStore, Worker, WorkerConfig,
+    Adapter, AfterComplete, Error, Outcome, Postgres, Reconciler, TypedStore, Worker, WorkerConfig,
 };
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
@@ -82,7 +82,7 @@ impl ExampleReconciler {
     }
 }
 
-impl Reconciler<Spec, Status, ConformanceAdapter> for ExampleReconciler {
+impl Reconciler<Spec, Status, Postgres<ConformanceAdapter>> for ExampleReconciler {
     async fn reconcile(
         &self,
         ctx: &Ctx,
@@ -196,14 +196,14 @@ impl Drop for Replica {
 /// function two-replica scenarios use to run a second worker over a
 /// separately pooled store, or a variant adapter.
 pub fn run_worker<A, R, F>(
-    store: TypedStore<Spec, Status, A>,
+    store: TypedStore<Spec, Status, Postgres<A>>,
     cfg: WorkerConfig,
     rec: R,
     after: F,
 ) -> Result<Replica, Error>
 where
     A: Adapter<Spec, Status>,
-    R: Reconciler<Spec, Status, A>,
+    R: Reconciler<Spec, Status, Postgres<A>>,
     F: AfterComplete<Spec, Status>,
 {
     let worker = Worker::new(store, cfg, rec, after)?;

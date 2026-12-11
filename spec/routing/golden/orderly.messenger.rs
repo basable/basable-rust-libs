@@ -5,7 +5,7 @@
 use ::basable_messenger::{boxed, Route};
 use ::interfaces::source;
 use messages::*;
-/// The router: every nanoservice's component, one `Route` impl per declared `(source, message)` pair, and the `basable_app::Components` impl that hands the app every component's loops. Fields are private, so a handler holding `&AppMessenger` reaches only its own sender.
+/// The router: every nanoservice's component, one `Route` impl per declared `(source, message)` pair, and the `basable_messenger::Components` impl that hands a runtime (basable-app, or `basable_messenger::NoLoops`) every component's loops. Fields are private, so a handler holding `&AppMessenger` reaches only its own sender.
 pub struct AppMessenger {
     catalog: catalog::Catalog,
     order: order::Order,
@@ -44,14 +44,45 @@ impl AppMessenger {
         &self.api
     }
 }
-/// Every component's loops, one entry per nanoservice in `routing.yaml` order and named as there: what `basable_app::Serve::components` registers, each loop as `<name>/<loop>`. A component that owns no loops takes `Component`'s default.
-impl ::basable_app::Components for AppMessenger {
-    fn loops(&'static self) -> Vec<(&'static str, ::basable_app::Loops)> {
+/// Every component's loops, one entry per nanoservice in `routing.yaml` order and named as there, for every runtime that can read each component: under basable-app, what `Serve::components` registers, each loop as `<name>/<loop>`.
+impl<Rt> ::basable_messenger::Components<Rt> for AppMessenger
+where
+    Rt: ::basable_messenger::Runtime
+        + ::basable_messenger::ComponentLoops<Self, catalog::Catalog>
+        + ::basable_messenger::ComponentLoops<Self, order::Order>
+        + ::basable_messenger::ComponentLoops<Self, notifier::Notifier>
+        + ::basable_messenger::ComponentLoops<Self, api::Api>,
+{
+    fn loops(&'static self) -> Vec<(&'static str, Rt::Loops)> {
         Vec::from([
-            ("catalog", ::basable_app::Component::<Self>::loops(&self.catalog, self)),
-            ("order", ::basable_app::Component::<Self>::loops(&self.order, self)),
-            ("notifier", ::basable_app::Component::<Self>::loops(&self.notifier, self)),
-            ("api", ::basable_app::Component::<Self>::loops(&self.api, self)),
+            (
+                "catalog",
+                <Rt as ::basable_messenger::ComponentLoops<
+                    Self,
+                    catalog::Catalog,
+                >>::loops(&self.catalog, self),
+            ),
+            (
+                "order",
+                <Rt as ::basable_messenger::ComponentLoops<
+                    Self,
+                    order::Order,
+                >>::loops(&self.order, self),
+            ),
+            (
+                "notifier",
+                <Rt as ::basable_messenger::ComponentLoops<
+                    Self,
+                    notifier::Notifier,
+                >>::loops(&self.notifier, self),
+            ),
+            (
+                "api",
+                <Rt as ::basable_messenger::ComponentLoops<
+                    Self,
+                    api::Api,
+                >>::loops(&self.api, self),
+            ),
         ])
     }
 }

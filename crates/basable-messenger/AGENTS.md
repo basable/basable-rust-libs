@@ -23,9 +23,19 @@ together so a boxed route's hidden type is nameable from the one opaque
 return type; two independent borrows leave the box's lifetime an
 intersection the opaque type cannot express (E0700).
 
-The generated router also implements `basable_app::Components` (every
-component's loops, porting note 83), so a tenant's generated `messenger` crate
-depends on `basable-app`; this crate and the generator depend on nothing.
+The generated router also implements `Components<Rt>` (every component's
+loops, porting notes 83 and 107) for every runtime `Rt` that is
+`ComponentLoops` for each of its component types:
+
+| Item | What it is |
+|---|---|
+| `Runtime` | A runtime's `Loops` type: what one component hands it. basable-app's `AppRuntime` collects `basable_app::Loops` |
+| `ComponentLoops<R, C>` | How a runtime reads a component of type `C` held by router `R`. Implemented on the runtime's own marker (`impl<R, C: Component<R>> ComponentLoops<R, C> for AppRuntime`), the direction the orphan rule allows |
+| `Components<Rt>` | The list, one entry per component in `routing.yaml` order, named as there; the generated router implements it |
+| `NoLoops` | The runtime of a project that starts its own loops: collects `()` from every component |
+
+So a tenant's generated `messenger` crate depends on this crate and on no
+runtime; this crate and the generator depend on nothing.
 
 ## Rules the design fixes (B2, B2b)
 

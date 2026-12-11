@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use basable_core::{BoxError, Ctx};
 use basable_processingobject::{
-    Completion, NoAfterComplete, Object, Outcome, Phase, Reconciler, Schedule, WorkerConfig,
+    Completion, NoAfterComplete, Object, Outcome, Phase, Postgres, Reconciler, Schedule,
+    WorkerConfig,
 };
 use basable_processingobject_testkit::{
     ConformanceAdapter, ConformanceClaim, ExampleReconciler, Gate, Harness, Spec, Status, TYPE_KEY,
@@ -339,7 +340,7 @@ impl Scheduled {
     }
 }
 
-impl Reconciler<Spec, Status, ConformanceAdapter> for Scheduled {
+impl Reconciler<Spec, Status, Postgres<ConformanceAdapter>> for Scheduled {
     async fn reconcile(
         &self,
         _ctx: &Ctx,

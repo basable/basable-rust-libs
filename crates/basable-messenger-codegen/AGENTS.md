@@ -9,7 +9,7 @@ semantics are the specification: a typed `response` is a strict 1:1
 request with exactly one handler, `response: error` is a sequential
 fail-fast fan-out, no `response` is a void fan-out to 0..N handlers in
 declaration order (`docs/porting-notes.md` 55–62 lists what Rust changed,
-83 the `Components` impl).
+83 and 107 the `Components` impl).
 The Directive (`docs/DIRECTIVE.md` in every tenant repository,
 `golang/controller/lib/scaffold/directive.md` in the monorepo) is the
 contract this crate serves: section 7, the cross-nanoservice rules the
@@ -48,7 +48,8 @@ the corpus at `spec/routing/VERSION`.
   msg, s: XSender<'_, R>) -> impl Future<Output = Resp> + Send` per handled
   message (absent for a sends-only nanoservice).
 
-`messenger` (depends on every nanoservice crate and `basable-app`): `pub
+`messenger` (depends on every nanoservice crate and `basable-messenger`,
+not on any runtime): `pub
 struct AppMessenger { x: x::X, … }` with private fields, `new(..)` in
 declaration order, one accessor per component (for the composition root
 only — nanoservice crates cannot name this crate), the `Components` impl,
@@ -64,22 +65,31 @@ component, sends-only ones included (one may own tickers), in declaration
 order and named as there:
 
 ```rust
-impl ::basable_app::Components for AppMessenger {
-    fn loops(&'static self) -> Vec<(&'static str, ::basable_app::Loops)> {
+impl<Rt> ::basable_messenger::Components<Rt> for AppMessenger
+where
+    Rt: ::basable_messenger::Runtime
+        + ::basable_messenger::ComponentLoops<Self, catalog::Catalog>
+        + ::basable_messenger::ComponentLoops<Self, api::Api>,
+{
+    fn loops(&'static self) -> Vec<(&'static str, Rt::Loops)> {
         Vec::from([
-            ("catalog", ::basable_app::Component::<Self>::loops(&self.catalog, self)),
-            ("api", ::basable_app::Component::<Self>::loops(&self.api, self)),
+            ("catalog", <Rt as ::basable_messenger::ComponentLoops<Self, catalog::Catalog>>::loops(&self.catalog, self)),
+            ("api", <Rt as ::basable_messenger::ComponentLoops<Self, api::Api>>::loops(&self.api, self)),
         ])
     }
 }
 ```
 
-Rust cannot ask at run time whether a component owns loops, so every
-component implements `basable_app::Component<R>` (the default is none) and
-a component that does not is a build error in this crate naming it. The
-generator only writes the text: this crate depends on nothing in the
-workspace, the generated crate depends on `basable-app`. An array rather
-than `vec!`, because prettyplease prints a macro's tokens unformatted.
+The runtime is a type parameter (porting note 107): basable-app's
+`AppRuntime` reads each component through `basable_app::Component<R>`,
+`basable_messenger::NoLoops` reads nothing. Rust cannot ask at run time
+whether a component owns loops, so under `AppRuntime` every component
+implements `basable_app::Component<R>` (the default is none), and one that
+does not is a build error (E0277) where the app asks for the loops,
+`Serve::components`. The generator only writes the text: this crate
+depends on nothing in the workspace, and the generated crate names no
+runtime. An array rather than
+`vec!`, because prettyplease prints a macro's tokens unformatted.
 
 Names: `snake` and `pascal` in `names.rs` are byte-for-byte the
 scaffolder's template functions, because the scaffold writes

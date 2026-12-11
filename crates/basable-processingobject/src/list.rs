@@ -18,19 +18,13 @@ use std::fmt;
 use std::str::FromStr;
 
 use basable_core::labels::{Labels, validate_labels};
-use basable_db::begin_snapshot;
 use chrono::{DateTime, Utc};
-use sqlx::Postgres;
-use sqlx::postgres::PgArguments;
-use sqlx::query::Query;
 use uuid::Uuid;
 
-use crate::claim::label_selector_sql;
-use crate::decl::Adapter;
+use crate::backend::Backend;
 use crate::error::Error;
-use crate::model::{Meta, Object, Phase};
+use crate::model::{Object, Phase};
 use crate::store::TypedStore;
-use crate::store_read::{META_COLUMNS, scan_meta};
 
 /// The page size a [`ListQuery::default`] asks for.
 pub const DEFAULT_LIST_LIMIT: u32 = 50;
@@ -221,120 +215,20 @@ pub struct Page<S, T> {
     pub next: Option<Cursor>,
 }
 
-impl<S, T, A> TypedStore<S, T, A>
+impl<S, T, B> TypedStore<S, T, B>
 where
     S: Send + Sync + 'static,
     T: Send + Sync + 'static,
-    A: Adapter<S, T>,
+    B: Backend<S, T>,
 {
     /// One page of this type's objects for `q`: newest first by
-    /// `(created_at, id)`, from one `REPEATABLE READ READ ONLY` snapshot
-    /// with the typed rows attached, and the cursor of the page after it.
-    /// A `limit` outside `1..=MAX_LIST_LIMIT` or an invalid label is
-    /// [`Error::InvalidConfig`]; an envelope whose typed row is missing is
-    /// [`Error::Invariant`].
+    /// `(created_at, id)`, from one snapshot with the typed rows attached,
+    /// and the cursor of the page after it. A `limit` outside
+    /// `1..=MAX_LIST_LIMIT` or an invalid label is [`Error::InvalidConfig`];
+    /// an envelope whose typed row is missing is [`Error::Invariant`].
     pub async fn list(&self, q: &ListQuery) -> Result<Page<S, T>, Error> {
         q.validate()?;
-        let op = format!("list {} page", self.inner.decl.name);
-        let (sql, binds) = self.list_sql(q)?;
-        let mut tx = begin_snapshot(&self.inner.pool)
-            .await
-            .map_err(|e| Error::sql(format!("{op}: begin"), e))?;
-        let rows = binds
-            .apply(sqlx::query(&sql))
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| Error::sql(format!("{op}: envelopes"), e))?;
-        let mut envelopes: Vec<(Uuid, Meta)> = Vec::with_capacity(rows.len());
-        for row in &rows {
-            envelopes
-                .push(scan_meta(row).map_err(|e| Error::sql(format!("{op}: scan envelope"), e))?);
-        }
-        // One past the page tells whether a next page exists; it is never
-        // returned.
-        let more = envelopes.len() > q.limit as usize;
-        envelopes.truncate(q.limit as usize);
-        let items = self.attach_typed(&mut tx, &op, envelopes).await?;
-        let next = if more {
-            items.last().map(Cursor::after)
-        } else {
-            None
-        };
-        Ok(Page { items, next })
-    }
-
-    /// The page statement and its binds, in order. The label predicate is
-    /// the claim scan's literal, so it is byte-identical to the selector a
-    /// logical worker claims by and rides the same GIN index.
-    fn list_sql(&self, q: &ListQuery) -> Result<(String, Binds), Error> {
-        let mut binds = Binds::default();
-        let mut sql = format!(
-            "SELECT {META_COLUMNS} FROM {}\n WHERE TRUE\n",
-            self.inner.partition
-        );
-        if let Some(ns) = q.namespace {
-            let n = binds.push(Bind::Uuid(ns));
-            sql.push_str(&format!("  AND namespace = ${n}\n"));
-        }
-        if !q.labels.is_empty() {
-            sql.push_str(&label_selector_sql(&q.labels)?);
-        }
-        if let Some(phase) = q.phase {
-            let n = binds.push(Bind::Text(phase.as_str()));
-            sql.push_str(&format!("  AND phase = ${n}\n"));
-        }
-        match q.deleting {
-            Deleting::Include => {}
-            Deleting::Exclude => sql.push_str("  AND deleted_at IS NULL\n"),
-            Deleting::Only => sql.push_str("  AND deleted_at IS NOT NULL\n"),
-        }
-        if let Some(c) = q.after {
-            let at = binds.push(Bind::Timestamp(c.created_at));
-            let id = binds.push(Bind::Uuid(c.id));
-            sql.push_str(&format!(
-                "  AND (created_at, id) < (${at}::timestamptz, ${id}::uuid)\n"
-            ));
-        }
-        let limit = binds.push(Bind::Int(i64::from(q.limit) + 1));
-        sql.push_str(&format!(
-            " ORDER BY created_at DESC, id DESC\n LIMIT ${limit}"
-        ));
-        Ok((sql, binds))
-    }
-}
-
-/// A bind parameter of the page statement.
-enum Bind {
-    Uuid(Uuid),
-    Text(&'static str),
-    Timestamp(DateTime<Utc>),
-    Int(i64),
-}
-
-/// The page statement's binds, numbered as they are pushed.
-#[derive(Default)]
-struct Binds(Vec<Bind>);
-
-impl Binds {
-    /// Adds a bind and returns its 1-based placeholder number.
-    fn push(&mut self, b: Bind) -> usize {
-        self.0.push(b);
-        self.0.len()
-    }
-
-    fn apply<'q>(
-        &'q self,
-        mut query: Query<'q, Postgres, PgArguments>,
-    ) -> Query<'q, Postgres, PgArguments> {
-        for b in &self.0 {
-            query = match b {
-                Bind::Uuid(v) => query.bind(*v),
-                Bind::Text(v) => query.bind(*v),
-                Bind::Timestamp(v) => query.bind(*v),
-                Bind::Int(v) => query.bind(*v),
-            };
-        }
-        query
+        self.inner.backend.list(q).await
     }
 }
 

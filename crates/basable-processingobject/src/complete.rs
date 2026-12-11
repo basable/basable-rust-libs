@@ -11,10 +11,11 @@
 //!   sequence is no longer current) still commits its status observation
 //!   but touches nothing else and leaves the object due now. A wake can
 //!   never be consumed by an attempt that predates it.
-//! - Status and deletion writes run under savepoints. A status row rejected
-//!   by a constraint is deterministic: without the savepoint the completion
-//!   would abort forever, a silent livelock. Rolling back to the savepoint
-//!   converts it into a loud classified `Retry` that backs off.
+//! - Status and deletion writes can be refused alone (Postgres: under
+//!   savepoints). A status row rejected by a constraint is deterministic:
+//!   without the savepoint the completion would abort forever, a silent
+//!   livelock. Rolling back to the savepoint converts it into a loud
+//!   classified `Retry` that backs off.
 //! - An ambiguous COMMIT is retried once. If the retry finds the idempotent
 //!   signature of a landed completion — token cleared, our generation
 //!   observed, AND the local ownership proof still live — it adopts it but
@@ -33,17 +34,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use basable_core::BoxError;
-use basable_db::sqlstate;
-use chrono::{DateTime, Utc};
-use sqlx::{Executor, PgConnection, Row as _};
 
+use crate::backend::{Backend, CompletionTx, Settle, StatusWrite};
 use crate::claim::Claim;
-use crate::decl::Adapter;
 use crate::error::Error;
-use crate::model::{Meta, Object, Phase, SCHEDULE_PARKED};
+use crate::model::Phase;
 use crate::outcome::{Outcome, Schedule};
-use crate::store_read::{META_COLUMNS, scan_meta};
-use crate::tx::Tx;
 use crate::wake::Wake;
 
 /// What a completion transaction durably committed.
@@ -103,7 +99,7 @@ impl<T> Completion<T> {
 }
 
 /// A cause every retry of a completion can share.
-type SharedError = Arc<dyn StdError + Send + Sync + 'static>;
+pub type SharedError = Arc<dyn StdError + Send + Sync + 'static>;
 
 /// A cause wrapped with context, keeping the inner one as `source`.
 #[derive(Debug)]
@@ -152,7 +148,7 @@ impl StdError for Shared {
     }
 }
 
-fn wrap(context: impl Into<String>, inner: SharedError) -> SharedError {
+pub(crate) fn wrap(context: impl Into<String>, inner: SharedError) -> SharedError {
     Arc::new(Contextual {
         context: context.into(),
         inner,
@@ -345,37 +341,11 @@ pub(crate) fn error_text(cause: Option<&SharedError>) -> Option<String> {
     Some(s)
 }
 
-/// The envelope bookkeeping a completion commits: retry state, schedule
-/// shape, and optionally phase + `last_error` — `None` leaves both
-/// untouched (the superseded/woken shape).
-struct Settle {
-    phase: Option<Phase>,
-    attempts: i32,
-    cause: Option<SharedError>,
-    due_now: bool,
-    parked: bool,
-    delay: Duration,
-}
-
-impl Settle {
-    /// When the settled envelope is due again, in the precedence the
-    /// statement's `next_reconcile_at` CASE applies.
-    fn next_pass(&self) -> Option<Duration> {
-        if self.due_now {
-            Some(Duration::ZERO)
-        } else if self.parked {
-            None
-        } else {
-            Some(self.delay)
-        }
-    }
-}
-
-impl<S, T, A> Claim<S, T, A>
+impl<S, T, B> Claim<S, T, B>
 where
     S: Send + Sync + 'static,
     T: Clone + Send + Sync + 'static,
-    A: Adapter<S, T>,
+    B: Backend<S, T>,
 {
     /// Ends the attempt with one fenced transaction and closes the claim.
     /// `out` is the reconciler's verdict, or the error the reconciler (or
@@ -416,9 +386,15 @@ where
                 }
             }
         }
+        let twice = |op: String| format!("complete {}: ambiguous twice ({op})", self.r#ref());
         match first {
+            #[cfg(feature = "postgres")]
             Some(Error::CommitUnknown { op, source }) => Err(Error::CommitUnknown {
-                op: format!("complete {}: ambiguous twice ({op})", self.r#ref()),
+                op: twice(op),
+                source,
+            }),
+            Some(Error::BackendCommitUnknown { op, source }) => Err(Error::BackendCommitUnknown {
+                op: twice(op),
                 source,
             }),
             Some(e) => Err(e),
@@ -433,46 +409,24 @@ where
         commit_retry: bool,
     ) -> Result<Completion<T>, Error> {
         let r = self.r#ref();
-        let op = format!("complete {r}");
-        let partition = self.store.inner.partition.clone();
-        let mut tx = self
-            .store
-            .inner
-            .pool
-            .begin()
-            .await
-            .map_err(|e| Error::sql(format!("{op}: begin"), e))?;
+        let mut tx = self.store.inner.backend.begin_completion(&r).await?;
 
-        let row = sqlx::query(&format!(
-            "SELECT {META_COLUMNS}, claim_token FROM {partition} WHERE id = $1 FOR UPDATE"
-        ))
-        .bind(self.object.id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| Error::sql(format!("{op}: lock"), e))?;
-        let Some(row) = row else {
+        let Some(locked) = tx.lock().await? else {
             return self.complete_absent(tx, verdict, commit_retry).await;
         };
-        let (_, meta) = scan_meta(&row).map_err(|e| Error::sql(format!("{op}: lock"), e))?;
-        let token: Option<uuid::Uuid> = row
-            .try_get("claim_token")
-            .map_err(|e| Error::sql(format!("{op}: lock"), e))?;
+        let meta = locked.meta;
 
-        // Re-prove local ownership BEFORE interpreting what the lock
-        // revealed: a lock-delayed completion must not write after
-        // self-fencing, and the ambiguity-adoption signature below is only
-        // sound while the proof holds (the proof never outlives the lease,
-        // so no successor can have adopted).
+        // Re-prove local ownership under the lock: the wait for it may have
+        // outlasted the proof.
         self.lease.require_proof()?;
 
-        if token != Some(self.lease.token) {
-            // A cleared token with our generation observed is the idempotent
-            // signature of our own completion whose COMMIT acknowledgement
-            // was lost: only we ever held this token, and completion is the
-            // only path that clears a token while advancing
-            // observed_generation.
+        if locked.token != Some(self.lease.token) {
+            // A retried commit whose first try landed: the token cleared and
+            // our generation observed is the idempotent signature of our own
+            // completion. Reported as Unknown — which normalized form landed
+            // is not provable from here.
             if commit_retry
-                && token.is_none()
+                && locked.token.is_none()
                 && meta.observed_generation >= self.object.meta.generation
             {
                 return Ok(Completion::Unknown);
@@ -489,69 +443,66 @@ where
             self.cfg.max_attempts,
         );
 
-        // Confirmed teardown: durable evidence, then the row itself
-        // (invariant 6). Deletion is exempt from superseded/woken handling —
-        // deleted_at is one-way and the reconciler confirmed external
-        // absence.
         if res.decision == Decision::Delete {
             return self.complete_delete(tx, res, superseded, woken).await;
         }
 
-        if res.status.is_some() {
-            res = self.write_status_savepoint(&mut tx, res, &meta).await?;
+        if let Some(status) = &res.status
+            && let StatusWrite::Rejected(cause) = tx.write_status(status).await?
+        {
+            let converted = Verdict {
+                decision: Decision::Retry,
+                status: None,
+                cause: Some(cause),
+                schedule: Schedule::Resync,
+            };
+            res = resolve(
+                &converted,
+                self.object.deleting(),
+                meta.attempts,
+                self.cfg.max_attempts,
+            );
         }
 
         let fields = self.completion_fields(&res, meta.attempts);
 
         if superseded || woken {
-            // Record the observation, release the claim, leave the object
-            // due now. Phase and last_error belong to the newer intent or
-            // the wake's fresh pass; attempts is settled normally.
-            let next_pass = self
-                .settle_envelope(
-                    &mut tx,
-                    Settle {
-                        phase: None,
-                        attempts: fields.attempts,
-                        cause: None,
-                        due_now: true,
-                        parked: false,
-                        delay: Duration::ZERO,
-                    },
-                )
-                .await?;
-            tx.commit()
-                .await
-                .map_err(|e| Error::commit(op.clone(), e))?;
+            // The observation committed above; the bookkeeping belongs to
+            // the newer intent or wake, so leave phase and last_error alone
+            // and make the object due now.
+            let settle = Settle {
+                phase: None,
+                attempts: fields.attempts,
+                last_error: None,
+                due_now: true,
+                parked: false,
+                delay: Duration::ZERO,
+                generation: self.object.meta.generation,
+            };
+            tx.settle(&settle).await?;
+            tx.commit().await?;
             return Ok(Completion::Committed {
                 outcome: res.into_outcome(),
                 superseded,
                 woken,
-                next_pass,
+                next_pass: settle.next_pass(),
             });
         }
 
-        let next_pass = self
-            .settle_envelope(
-                &mut tx,
-                Settle {
-                    phase: Some(fields.phase),
-                    attempts: fields.attempts,
-                    cause: res.cause.clone(),
-                    due_now: !fields.parked && fields.delay.is_zero(),
-                    parked: fields.parked,
-                    delay: fields.delay,
-                },
-            )
-            .await?;
-        tx.commit()
-            .await
-            .map_err(|e| Error::commit(op.clone(), e))?;
+        let settle = Settle {
+            phase: Some(fields.phase),
+            attempts: fields.attempts,
+            last_error: error_text(res.cause.as_ref()),
+            due_now: !fields.parked && fields.delay.is_zero(),
+            parked: fields.parked,
+            delay: fields.delay,
+            generation: self.object.meta.generation,
+        };
+        tx.settle(&settle).await?;
+        tx.commit().await?;
         if res.decision == Decision::Blocked {
-            // Parking is the most consequential transition the framework
-            // can commit, so it is never silent.
             tracing::error!(
-                processing_object_type = self.store.inner.decl.name,
+                processing_object_type = self.store.name(),
                 id = %self.object.id,
                 attempts = fields.attempts,
                 cause = %res.cause.as_ref().map(|c| c.to_string()).unwrap_or_default(),
@@ -562,90 +513,25 @@ where
             outcome: res.into_outcome(),
             superseded: false,
             woken: false,
-            next_pass,
+            next_pass: settle.next_pass(),
         })
     }
 
-    /// The one statement every completion shape settles through: observed
-    /// generation, retry state, schedule, claim release. Returns when the
-    /// envelope is due again, for the completion to carry.
-    async fn settle_envelope(
-        &self,
-        conn: &mut PgConnection,
-        s: Settle,
-    ) -> Result<Option<Duration>, Error> {
-        let next_pass = s.next_pass();
-        let phase: Option<&str> = s.phase.map(Phase::as_str);
-        let last_error = error_text(s.cause.as_ref());
-        let parked_at: DateTime<Utc> = *SCHEDULE_PARKED;
-        sqlx::query(&format!(
-            "UPDATE {}
-             SET observed_generation = GREATEST(observed_generation, $2),
-                 attempts = $3,
-                 phase = COALESCE($4, phase),
-                 last_error = CASE WHEN $4 IS NULL THEN last_error ELSE $5 END,
-                 next_reconcile_at = CASE
-                     WHEN $6::boolean THEN clock_timestamp()
-                     WHEN $7::boolean THEN $8::timestamptz
-                     ELSE clock_timestamp() + make_interval(secs => $9)
-                 END,
-                 last_reconciled_at = clock_timestamp(),
-                 claim_token = NULL, claimed_at = NULL, lease_expires_at = NULL
-             WHERE id = $1",
-            self.store.inner.partition
-        ))
-        .bind(self.object.id)
-        .bind(self.object.meta.generation)
-        .bind(s.attempts)
-        .bind(phase)
-        .bind(last_error)
-        .bind(s.due_now)
-        .bind(s.parked)
-        .bind(parked_at)
-        .bind(s.delay.as_secs_f64())
-        .execute(&mut *conn)
-        .await
-        .map(|_| next_pass)
-        .map_err(|e| Error::sql(format!("complete {}: settle envelope", self.r#ref()), e))
-    }
-
-    /// A completion that finds no envelope row. Only a completed deletion
-    /// removes rows, and only the token holder completes — so either a
-    /// successor adopted our expired lease and finished a teardown (fenced),
-    /// or our own earlier `Delete` commit landed and its acknowledgement was
-    /// lost.
+    /// The envelope is gone. Only a retried `Delete` can explain that as
+    /// ours: the first try's commit landed (the object is removed) but its
+    /// acknowledgement was lost. Anything else means a successor deleted it
+    /// — fenced.
     async fn complete_absent(
         &self,
-        mut tx: sqlx::Transaction<'static, sqlx::Postgres>,
+        tx: B::Completion<'_>,
         verdict: &Verdict<T>,
         commit_retry: bool,
     ) -> Result<Completion<T>, Error> {
         if !commit_retry || verdict.decision != Decision::Delete {
             return Err(Error::Fenced);
         }
-        // Same soundness gate as the in-row adoption: only a live proof rules
-        // out a successor having adopted our expired lease and completed the
-        // teardown itself.
         self.lease.require_proof()?;
-        // Our Delete landed, and the only transaction that removes a row runs
-        // the finalizer atomically with it. The idempotent finalizer is re-run
-        // as redundancy, but nothing about that errand may obscure the proven
-        // result: a failure here is ignored.
-        {
-            let conn: &mut PgConnection = &mut tx;
-            let mut rtx = Tx::new(conn);
-            if self
-                .store
-                .inner
-                .decl
-                .adapter
-                .finalize_delete(&mut rtx, &self.object)
-                .await
-                .is_ok()
-            {
-                let _ = tx.commit().await;
-            }
-        }
+        tx.finalize_absent(&self.object).await;
         Ok(Completion::Committed {
             outcome: Outcome::Delete,
             superseded: false,
@@ -654,67 +540,18 @@ where
         })
     }
 
-    /// Finalizes a confirmed teardown under a savepoint: durable evidence
-    /// via `finalize_delete` on the CURRENT row, then the envelope row
-    /// (typed rows cascade). A failure rolls back to the savepoint and
-    /// commits a loud `Retry` instead, so a wedged finalizer surfaces in
-    /// `last_error` and backs off rather than aborting completion forever.
+    /// A confirmed teardown: the backend's teardown hook and the removal of
+    /// the envelope, or, when either fails, a loud `Retry` settled instead
+    /// (invariant 6: deletion only after confirmed absence).
     async fn complete_delete(
         &self,
-        mut tx: sqlx::Transaction<'static, sqlx::Postgres>,
+        mut tx: B::Completion<'_>,
         mut res: Resolved<T>,
         superseded: bool,
         woken: bool,
     ) -> Result<Completion<T>, Error> {
-        let r = self.r#ref();
-        let op = format!("complete delete {r}");
-        tx.execute("SAVEPOINT complete_delete")
-            .await
-            .map_err(|e| Error::sql(format!("{op}: savepoint"), e))?;
-        let delete_err: Option<String> = async {
-            let row = match self.store.read_row_tx(&mut tx, &r).await {
-                Ok(row) => row,
-                Err(e) => return Some(e.to_string()),
-            };
-            let current = Object {
-                meta: self.object.meta.clone(),
-                id: self.object.id,
-                spec: row.spec,
-                status: row.status,
-            };
-            {
-                let conn: &mut PgConnection = &mut tx;
-                let mut rtx = Tx::new(conn);
-                if let Err(e) = self
-                    .store
-                    .inner
-                    .decl
-                    .adapter
-                    .finalize_delete(&mut rtx, &current)
-                    .await
-                {
-                    return Some(e.to_string());
-                }
-            }
-            sqlx::query(&format!(
-                "DELETE FROM {} WHERE id = $1",
-                self.store.inner.partition
-            ))
-            .bind(self.object.id)
-            .execute(&mut *tx)
-            .await
-            .err()
-            .map(|e| e.to_string())
-        }
-        .await;
-
-        let Some(delete_err) = delete_err else {
-            tx.execute("RELEASE SAVEPOINT complete_delete")
-                .await
-                .map_err(|e| Error::sql(format!("{op}: release savepoint"), e))?;
-            tx.commit()
-                .await
-                .map_err(|e| Error::commit(op.clone(), e))?;
+        let Some(delete_err) = tx.delete(&self.object.meta).await? else {
+            tx.commit().await?;
             return Ok(Completion::Committed {
                 outcome: Outcome::Delete,
                 superseded,
@@ -722,98 +559,29 @@ where
                 next_pass: None,
             });
         };
-        tx.execute("ROLLBACK TO SAVEPOINT complete_delete")
-            .await
-            .map_err(|e| Error::sql(format!("{op}: {delete_err} (rollback savepoint)"), e))?;
         res.decision = Decision::Retry;
         res.status = None;
         res.cause = Some(wrap("delete finalization failed", message(delete_err)));
         let fields = self.completion_fields(&res, self.object.meta.attempts);
-        // The deletion exemption from superseded/woken handling is earned
-        // only by the success path, where the row is removed. This retry
-        // keeps the row, so it honours the fence like any other completion.
-        let next_pass = self
-            .settle_envelope(
-                &mut tx,
-                Settle {
-                    phase: Some(fields.phase),
-                    attempts: fields.attempts,
-                    cause: res.cause.clone(),
-                    due_now: superseded || woken,
-                    parked: false,
-                    delay: fields.delay,
-                },
-            )
-            .await?;
-        tx.commit()
-            .await
-            .map_err(|e| Error::commit(op.clone(), e))?;
+        let settle = Settle {
+            phase: Some(fields.phase),
+            attempts: fields.attempts,
+            last_error: error_text(res.cause.as_ref()),
+            due_now: superseded || woken,
+            parked: false,
+            delay: fields.delay,
+            generation: self.object.meta.generation,
+        };
+        tx.settle(&settle).await?;
+        tx.commit().await?;
         Ok(Completion::Committed {
             outcome: res.into_outcome(),
             superseded,
             woken,
-            next_pass,
+            next_pass: settle.next_pass(),
         })
     }
 
-    /// Writes typed status under a savepoint. A constraint-rejected status
-    /// converts the completion into a loud `Retry`; any other error aborts
-    /// the completion.
-    async fn write_status_savepoint(
-        &self,
-        tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
-        res: Resolved<T>,
-        meta: &Meta,
-    ) -> Result<Resolved<T>, Error> {
-        let r = self.r#ref();
-        let op = format!("complete {r}");
-        tx.execute("SAVEPOINT complete_status")
-            .await
-            .map_err(|e| Error::sql(format!("{op}: status savepoint"), e))?;
-        let status = res.status.as_ref().expect("called with a status");
-        let written = {
-            let conn: &mut PgConnection = &mut *tx;
-            let mut rtx = Tx::new(conn);
-            self.store
-                .inner
-                .decl
-                .adapter
-                .write_status(&mut rtx, &r, status)
-                .await
-        };
-        match written {
-            Ok(()) => {
-                tx.execute("RELEASE SAVEPOINT complete_status")
-                    .await
-                    .map_err(|e| Error::sql(format!("{op}: release status savepoint"), e))?;
-                Ok(res)
-            }
-            Err(e) if sqlstate::is_integrity_violation(&e) => {
-                tx.execute("ROLLBACK TO SAVEPOINT complete_status")
-                    .await
-                    .map_err(|re| {
-                        Error::sql(format!("{op}: write status: {e} (rollback savepoint)"), re)
-                    })?;
-                let converted = Verdict {
-                    decision: Decision::Retry,
-                    status: None,
-                    cause: Some(wrap("status rejected by constraint", Arc::new(e))),
-                    schedule: Schedule::Resync,
-                };
-                Ok(resolve(
-                    &converted,
-                    self.object.deleting(),
-                    meta.attempts,
-                    self.cfg.max_attempts,
-                ))
-            }
-            Err(e) => Err(Error::sql(format!("{op}: write status"), e)),
-        }
-    }
-
-    /// Maps a resolved completion onto envelope scheduling: phase, the
-    /// attempts counter, and either a parked schedule or a delay from
-    /// completion time.
     pub(crate) fn completion_fields(&self, res: &Resolved<T>, current_attempts: i32) -> Fields {
         match res.decision {
             Decision::Converged => Fields {
@@ -944,10 +712,11 @@ mod tests {
         let settle = |due_now, parked, delay| Settle {
             phase: None,
             attempts: 0,
-            cause: None,
+            last_error: None,
             due_now,
             parked,
             delay,
+            generation: 1,
         };
         let ms = Duration::from_millis;
         assert_eq!(

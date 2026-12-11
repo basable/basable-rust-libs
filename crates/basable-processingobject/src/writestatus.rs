@@ -14,18 +14,16 @@
 //! persist-then-act — stays `Outcome::requeue_now(status)`.
 
 use basable_core::Deadline;
-use sqlx::PgConnection;
 
+use crate::backend::Backend;
 use crate::claim::{Claim, LEASE};
-use crate::decl::Adapter;
 use crate::error::Error;
-use crate::tx::Tx;
 
-impl<S, T, A> Claim<S, T, A>
+impl<S, T, B> Claim<S, T, B>
 where
     S: Send + Sync + 'static,
     T: Send + Sync + 'static,
-    A: Adapter<S, T>,
+    B: Backend<S, T>,
 {
     /// Writes typed status now, under exact claim authority, without
     /// completing the attempt: locks the envelope, re-proves local
@@ -37,7 +35,8 @@ where
     /// `Ok`: the status is durable and `object.status` now holds it, so a
     /// completion derived from it carries the write. [`Error::Fenced`]:
     /// permanent, nothing written, the claim closed — a successor holds the
-    /// object (or the envelope is gone). [`Error::CommitUnknown`]: the write
+    /// object (or the envelope is gone). A commit-unknown error
+    /// ([`Error::is_commit_unknown`]): the write
     /// may or may not have landed; the claim stays open and the caller
     /// decides (for the declare pattern the safe verdict is the same either
     /// way: do not send, return `Retry`). Any other error: nothing landed
@@ -49,68 +48,20 @@ where
     pub async fn write_status(&mut self, status: T) -> Result<(), Error> {
         self.lease.require_proof()?;
         let r = self.r#ref();
-        let op = format!("write status {r}");
-        let partition = self.store.inner.partition.clone();
+        // The local proof is measured from before the step, so the extended
+        // stored lease can only outlast it.
         let pre_send = Deadline::after(LEASE);
-
-        let mut tx = self
+        let lease = &self.lease;
+        let written = self
             .store
             .inner
-            .pool
-            .begin()
-            .await
-            .map_err(|e| Error::sql(format!("{op}: begin"), e))?;
-        let token: Option<(Option<uuid::Uuid>,)> = sqlx::query_as(&format!(
-            "SELECT claim_token FROM {partition} WHERE id = $1 FOR UPDATE"
-        ))
-        .bind(self.object.id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| Error::sql(format!("{op}: lock"), e))?;
-        let Some((token,)) = token else {
-            // Only a completed teardown removes rows, and this attempt is
-            // still running: a successor adopted the lease and finished one.
-            self.lease.close();
-            return Err(Error::Fenced);
-        };
-        // Re-prove AFTER the lock: a lock-delayed write must not land after
-        // self-fencing (the same ordering as completion).
-        self.lease.require_proof()?;
-        if token != Some(self.lease.token) {
+            .backend
+            .write_status(&r, lease.token, &status, LEASE, &|| lease.require_proof())
+            .await?;
+        if !written {
             self.lease.close();
             return Err(Error::Fenced);
         }
-
-        {
-            let conn: &mut PgConnection = &mut tx;
-            let mut rtx = Tx::new(conn);
-            // A rejected row (constraint or otherwise) writes nothing: the
-            // whole transaction rolls back and the claim stays open for the
-            // caller's own verdict.
-            self.store
-                .inner
-                .decl
-                .adapter
-                .write_status(&mut rtx, &r, &status)
-                .await
-                .map_err(|e| Error::sql(op.clone(), e))?;
-        }
-        sqlx::query(&format!(
-            "UPDATE {partition} SET lease_expires_at = clock_timestamp() + make_interval(secs => $2)
-             WHERE id = $1"
-        ))
-        .bind(self.object.id)
-        .bind(LEASE.as_secs_f64())
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| Error::sql(format!("{op}: extend lease"), e))?;
-        tx.commit()
-            .await
-            .map_err(|e| Error::commit(op.clone(), e))?;
-
-        // Durable. Advance the attempt's view so a completion derived from
-        // it carries this write, and extend the proof from the pre-send
-        // reading (never past the database lease).
         self.object.status = status;
         self.lease.extend(pre_send);
         Ok(())

@@ -16,7 +16,7 @@ use basable_core::BoxError;
 use basable_db::NanoPool;
 use basable_processingobject::{
     Adapter, AfterComplete, Backoff, Claim, Completion, CreateOptions, Error, Meta, NamespacedName,
-    Object, Outcome, Reconciler, Ref, TypedStore, WorkerConfig,
+    Object, Outcome, Postgres, Reconciler, Ref, TypedStore, WorkerConfig,
 };
 use basable_testkit::TestDb;
 use chrono::{DateTime, Utc};
@@ -50,9 +50,9 @@ pub fn fast_config() -> WorkerConfig {
 }
 
 /// The conformance store type.
-pub type ConformanceStore = TypedStore<Spec, Status, ConformanceAdapter>;
+pub type ConformanceStore = TypedStore<Spec, Status, Postgres<ConformanceAdapter>>;
 /// A claim on a conformance object.
-pub type ConformanceClaim = Claim<Spec, Status, ConformanceAdapter>;
+pub type ConformanceClaim = Claim<Spec, Status, Postgres<ConformanceAdapter>>;
 /// The inline reconciler `drive_once` runs against the claim: it may write
 /// status mid-attempt and returns the attempt's verdict.
 pub type DriveFn = Box<
@@ -264,10 +264,10 @@ impl Harness {
     /// finalizer), or with a small `max_attempts`. The batch size is forced
     /// to 1.
     pub async fn drive_once_with<A: Adapter<Spec, Status>>(
-        store: &TypedStore<Spec, Status, A>,
+        store: &TypedStore<Spec, Status, Postgres<A>>,
         mut cfg: WorkerConfig,
         f: impl for<'a> FnOnce(
-            &'a mut Claim<Spec, Status, A>,
+            &'a mut Claim<Spec, Status, Postgres<A>>,
         ) -> Pin<
             Box<dyn Future<Output = Result<Outcome<Status>, BoxError>> + Send + 'a>,
         > + Send,
@@ -294,7 +294,7 @@ impl Harness {
     /// hooks; `after` is `NoAfterComplete` when nothing observes.
     pub fn start_worker<R, F>(&self, rec: R, after: F) -> Result<Replica, Error>
     where
-        R: Reconciler<Spec, Status, ConformanceAdapter>,
+        R: Reconciler<Spec, Status, Postgres<ConformanceAdapter>>,
         F: AfterComplete<Spec, Status>,
     {
         self.start_worker_config(self.cfg.clone(), rec, after)
@@ -309,7 +309,7 @@ impl Harness {
         after: F,
     ) -> Result<Replica, Error>
     where
-        R: Reconciler<Spec, Status, ConformanceAdapter>,
+        R: Reconciler<Spec, Status, Postgres<ConformanceAdapter>>,
         F: AfterComplete<Spec, Status>,
     {
         run_worker(self.store.clone(), cfg, rec, after)

@@ -4,7 +4,8 @@
 //!
 //! Authority rests on two clocks, and both are needed:
 //!
-//! - The DATABASE lease (`lease_expires_at`) exists for successors: once it
+//! - The STORED lease (`lease_expires_at`, on the backend's clock) exists
+//!   for successors: once it
 //!   expires, another replica adopts the row by replacing the token through
 //!   ordinary claiming. It cannot protect against the holder itself — a
 //!   paused process resumes and writes without consulting the database.
@@ -18,8 +19,8 @@
 //! itself (the successor's token replacement does), and the local proof
 //! never grants anything (it only revokes).
 //!
-//! The scan takes disjoint batches across replicas with `FOR UPDATE SKIP
-//! LOCKED`, ordered by how overdue work is with `last_reconciled_at` as the
+//! The scan takes disjoint batches across replicas (Postgres: `FOR UPDATE
+//! SKIP LOCKED`; the file backend: the type directory's lock), ordered by how overdue work is with `last_reconciled_at` as the
 //! fairness key. Adopting an expired claim bumps that key in the same
 //! statement: a poison object that repeatedly kills its holder rotates to
 //! the back of the queue.
@@ -28,23 +29,21 @@
 //! expiry. Crash, shutdown mid-attempt and lost completion all converge on
 //! the same path, so there is one abandonment mechanism, not two.
 
-use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use basable_core::Deadline;
-use basable_core::labels::Labels;
 use basable_externaleffect::Owner;
-use sqlx::{PgConnection, PgPool, Row as _};
 use uuid::Uuid;
 
-use crate::decl::{Adapter, WorkerConfig};
+use crate::backend::{Backend, Claimed};
+use crate::decl::WorkerConfig;
 use crate::error::Error;
-use crate::model::{Meta, Object, Ref, Row, SCHEDULE_PARKED_SQL};
+use crate::model::{Object, Ref};
 use crate::store::TypedStore;
-use crate::store_read::{META_COLUMNS, scan_meta};
-use crate::tx::Tx;
 
 /// The claim lease: how long the database lease, and the local proof
 /// measured from before the request, run from a claim, a heartbeat or a
@@ -63,17 +62,6 @@ pub const LEASE: Duration = Duration::from_secs(90);
 /// one gives way to the next tick instead of holding the pump until the
 /// proof runs out.
 pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(LEASE.as_secs() / 3);
-
-/// Renders a validated, non-empty label selector as the claim scan's
-/// containment predicate — a SQL LITERAL, so a per-partition partial index
-/// on `labels @> '{…}'` would be usable from this text. Injection safety is
-/// by construction: the label charset excludes `'` and `\`, and the ordered
-/// map renders sorted keys, so equal selectors render byte-identically.
-pub(crate) fn label_selector_sql(selector: &Labels) -> Result<String, Error> {
-    let rendered = serde_json::to_string(selector)
-        .map_err(|e| Error::invalid(format!("render label selector: {e}")))?;
-    Ok(format!("  AND labels @> '{rendered}'::jsonb\n"))
-}
 
 /// The attempt's lease: the token, the local proof, and the sticky closed
 /// flag. Shared between the claim and the [`LeaseHandle`] a worker
@@ -128,13 +116,13 @@ impl Lease {
 /// One attempt's authority over one object: the claim-time snapshot plus
 /// the token minted for this attempt. Created only by
 /// [`TypedStore::claim_batch`] and consumed by [`Claim::complete`].
-pub struct Claim<S, T, A: Adapter<S, T>> {
+pub struct Claim<S, T, B> {
     /// The claim-time snapshot: the envelope (including the generation and
     /// wake sequence this attempt is fenced to) plus typed spec and status,
     /// all read under the claim transaction's locks. `write_status`
     /// advances `object.status`.
     pub object: Object<S, T>,
-    pub(crate) store: TypedStore<S, T, A>,
+    pub(crate) store: TypedStore<S, T, B>,
     pub(crate) lease: Arc<Lease>,
     pub(crate) cfg: WorkerConfig,
     pub(crate) adopted: bool,
@@ -145,10 +133,35 @@ pub struct Claim<S, T, A: Adapter<S, T>> {
 #[derive(Clone)]
 pub struct LeaseHandle {
     lease: Arc<Lease>,
-    pool: PgPool,
-    partition: String,
+    beat: Arc<dyn Beat>,
     id: Uuid,
-    r: Ref,
+}
+
+/// The backend's heartbeat, type-erased so a [`LeaseHandle`] names no
+/// spec, status or backend type.
+trait Beat: Send + Sync + 'static {
+    fn beat(
+        &self,
+        id: Uuid,
+        token: Uuid,
+        lease: Duration,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + '_>>;
+}
+
+impl<S, T, B> Beat for TypedStore<S, T, B>
+where
+    S: Send + Sync + 'static,
+    T: Send + Sync + 'static,
+    B: Backend<S, T>,
+{
+    fn beat(
+        &self,
+        id: Uuid,
+        token: Uuid,
+        lease: Duration,
+    ) -> Pin<Box<dyn Future<Output = Result<bool, Error>> + Send + '_>> {
+        Box::pin(self.inner.backend.heartbeat(id, token, lease))
+    }
 }
 
 impl LeaseHandle {
@@ -167,18 +180,8 @@ impl LeaseHandle {
     pub async fn heartbeat(&self) -> Result<(), Error> {
         self.lease.require_proof()?;
         let pre_send = Deadline::after(LEASE);
-        let done = sqlx::query(&format!(
-            "UPDATE {} SET lease_expires_at = clock_timestamp() + make_interval(secs => $1)
-             WHERE id = $2 AND claim_token = $3",
-            self.partition
-        ))
-        .bind(LEASE.as_secs_f64())
-        .bind(self.id)
-        .bind(self.lease.token)
-        .execute(&self.pool)
-        .await
-        .map_err(|e| Error::sql(format!("heartbeat {}", self.r), e))?;
-        if done.rows_affected() == 0 {
+        let held = self.beat.beat(self.id, self.lease.token, LEASE).await?;
+        if !held {
             self.lease.close();
             return Err(Error::Fenced);
         }
@@ -198,11 +201,11 @@ impl LeaseHandle {
 /// A claim is the effect owner (`basable-externaleffect`'s `Owner`): its
 /// local ownership proof fences every remote effect the reconciler
 /// dispatches through it, and a fenced claim answers `None`.
-impl<S, T, A> Owner for Claim<S, T, A>
+impl<S, T, B> Owner for Claim<S, T, B>
 where
     S: Send + Sync + 'static,
     T: Send + Sync + 'static,
-    A: Adapter<S, T>,
+    B: Backend<S, T>,
 {
     fn ownership_deadline(&self) -> Option<Deadline> {
         Claim::ownership_deadline(self)
@@ -216,11 +219,11 @@ impl Owner for LeaseHandle {
     }
 }
 
-impl<S, T, A> Claim<S, T, A>
+impl<S, T, B> Claim<S, T, B>
 where
     S: Send + Sync + 'static,
     T: Send + Sync + 'static,
-    A: Adapter<S, T>,
+    B: Backend<S, T>,
 {
     /// The claimed object's reference.
     pub fn r#ref(&self) -> Ref {
@@ -247,10 +250,8 @@ where
     pub fn lease_handle(&self) -> LeaseHandle {
         LeaseHandle {
             lease: Arc::clone(&self.lease),
-            pool: self.store.inner.pool.clone(),
-            partition: self.store.inner.partition.clone(),
+            beat: Arc::new(self.store.clone()),
             id: self.object.id,
-            r: self.r#ref(),
         }
     }
 
@@ -265,11 +266,11 @@ where
     }
 }
 
-impl<S, T, A> TypedStore<S, T, A>
+impl<S, T, B> TypedStore<S, T, B>
 where
     S: Send + Sync + 'static,
     T: Send + Sync + 'static,
-    A: Adapter<S, T>,
+    B: Backend<S, T>,
 {
     /// Claims up to `cfg.batch_size` due objects and returns their claim
     /// handles with claim-time snapshots. Objects are due when `due_at` has
@@ -277,216 +278,53 @@ where
     /// expired (adoption). Parked objects are not due by construction;
     /// deleting objects claim like any other — teardown is ordinary work.
     ///
-    /// The whole batch is one transaction: one statement mints tokens,
-    /// stamps leases and returns the post-claim envelopes; the typed rows
-    /// are then read under the same row locks, so the snapshot cannot be
-    /// torn. Competing replicas skip locked rows and take disjoint batches.
-    /// A batch whose COMMIT acknowledgement is lost needs no repair: if it
-    /// landed, the claims expire unheartbeaten and are adopted.
-    pub async fn claim_batch(&self, cfg: WorkerConfig) -> Result<Vec<Claim<S, T, A>>, Error> {
+    /// The whole batch is one step of the backend: tokens minted, leases
+    /// stamped and the typed rows read under the same lock, so the snapshot
+    /// cannot be torn. Competing replicas take disjoint batches. A batch
+    /// whose commit acknowledgement is lost needs no repair: if it landed,
+    /// the claims expire unheartbeaten and are adopted.
+    pub async fn claim_batch(&self, cfg: WorkerConfig) -> Result<Vec<Claim<S, T, B>>, Error> {
         let cfg = cfg.validated()?;
-        let name = self.inner.decl.name;
-        let op = format!("claim {name} batch");
+        let name = self.inner.name;
 
-        // The local proof is measured from BEFORE any database work, so it
-        // can only underestimate the database lease, never outlive it.
+        // The local proof is measured from BEFORE any backend work, so it
+        // can only underestimate the stored lease, never outlive it.
         let proof = Deadline::after(LEASE);
+        let claimed = self.inner.backend.claim_due(&cfg, LEASE).await?;
 
-        let selector = if cfg.label_selector.is_empty() {
-            String::new()
-        } else {
-            label_selector_sql(&cfg.label_selector)?
-        };
-
-        let mut tx = self
-            .inner
-            .pool
-            .begin()
-            .await
-            .map_err(|e| Error::sql(format!("{op}: begin"), e))?;
-
-        // One statement claims the batch and returns the post-update
-        // envelopes — which ARE the claim-time snapshots. The redundant
-        // literal `due_at < <parked>` comparison exists for the partial scan
-        // index: the planner cannot prove the index predicate from
-        // `due_at <= now()`, only from this literal.
-        let partition = &self.inner.partition;
-        let meta_o = META_COLUMNS
-            .split(", ")
-            .map(|c| format!("o.{}", c.trim()))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let rows = sqlx::query(&format!(
-            "UPDATE {partition} o
-             SET claim_token = gen_random_uuid(),
-                 claimed_at = clock_timestamp(),
-                 lease_expires_at = clock_timestamp() + make_interval(secs => $2),
-                 last_reconciled_at = CASE
-                     WHEN o.claim_token IS NOT NULL THEN clock_timestamp()
-                     ELSE o.last_reconciled_at
-                 END
-             FROM (
-                 SELECT id, claim_token IS NOT NULL AS adopted
-                 FROM {partition}
-                 WHERE due_at < {SCHEDULE_PARKED_SQL}
-                   AND due_at <= now()
-                   AND (claim_token IS NULL OR lease_expires_at <= now())
-                 {selector}
-                 ORDER BY due_at ASC, last_reconciled_at ASC NULLS FIRST, id ASC
-                 LIMIT $1
-                 FOR UPDATE SKIP LOCKED
-             ) due
-             WHERE o.id = due.id
-             RETURNING {meta_o}, o.claim_token, due.adopted"
-        ))
-        .bind(i64::from(cfg.batch_size))
-        .bind(LEASE.as_secs_f64())
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(|e| Error::sql(format!("{op}: scan"), e))?;
-
-        let mut tokens: HashMap<Uuid, Uuid> = HashMap::with_capacity(rows.len());
-        let mut metas: HashMap<Uuid, Meta> = HashMap::with_capacity(rows.len());
-        let mut ids: Vec<Uuid> = Vec::with_capacity(rows.len());
-        let mut adopted_ids: Vec<Uuid> = Vec::new();
-        for row in &rows {
-            let (id, meta) =
-                scan_meta(row).map_err(|e| Error::sql(format!("{op}: scan claimed row"), e))?;
-            let token: Uuid = row
-                .try_get("claim_token")
-                .map_err(|e| Error::sql(format!("{op}: scan claimed row"), e))?;
-            let adopted: bool = row
-                .try_get("adopted")
-                .map_err(|e| Error::sql(format!("{op}: scan claimed row"), e))?;
-            tokens.insert(id, token);
-            metas.insert(id, meta);
-            ids.push(id);
+        let mut claims = Vec::with_capacity(claimed.len());
+        for Claimed {
+            object,
+            token,
+            adopted,
+        } in claimed
+        {
+            // Logged only after the backend made the adoption real. An
+            // adoption means a predecessor crashed, stalled past its lease,
+            // or lost its completion — the single most diagnostic event
+            // when reconstructing repeated work.
             if adopted {
-                adopted_ids.push(id);
-            }
-        }
-        if ids.is_empty() {
-            if !cfg.label_selector.is_empty() {
-                self.warn_unroutable_due_rows(&mut tx).await;
-            }
-            return Ok(Vec::new());
-        }
-
-        let typed = {
-            let conn: &mut PgConnection = &mut tx;
-            let mut rtx = Tx::new(conn);
-            self.inner
-                .decl
-                .adapter
-                .read_rows(&mut rtx, &ids)
-                .await
-                .map_err(|e| Error::sql(format!("{op}: typed rows"), e))?
-        };
-        let mut by_id: HashMap<Uuid, Row<S, T>> = HashMap::with_capacity(typed.len());
-        for row in typed {
-            by_id.insert(row.id, row);
-        }
-
-        let lease_shared_cfg = cfg.clone();
-        let mut claims = Vec::with_capacity(ids.len());
-        for id in ids {
-            let Some(row) = by_id.remove(&id) else {
-                // Corruption (invariant 1), but failing the whole batch
-                // would let one broken row halt the entire type on every
-                // claim scan. Claim it and drop it: loud here, then the
-                // lease expires and the adoption bump rotates it behind
-                // healthy work.
-                tracing::error!(
+                tracing::warn!(
                     processing_object_type = name,
-                    %id,
-                    invariant = 1,
-                    "processing object envelope has no typed row — dropping from claim batch"
+                    id = %object.id,
+                    "adopted expired processing object claim — the previous holder never completed"
                 );
-                continue;
-            };
-            let meta = metas.remove(&id).expect("every claimed id has a meta");
+            }
             claims.push(Claim {
-                object: Object {
-                    meta,
-                    id,
-                    spec: row.spec,
-                    status: row.status,
-                },
+                object,
                 store: self.clone(),
-                lease: Arc::new(Lease::new(tokens[&id], proof)),
-                cfg: lease_shared_cfg.clone(),
-                adopted: adopted_ids.contains(&id),
+                lease: Arc::new(Lease::new(token, proof)),
+                cfg: cfg.clone(),
+                adopted,
             });
         }
-        tx.commit()
-            .await
-            .map_err(|e| Error::commit(op.clone(), e))?;
-        // Logged only after the commit made the adoption real. An adoption
-        // means a predecessor crashed, stalled past its lease, or lost its
-        // completion — the single most diagnostic event when reconstructing
-        // repeated work.
-        for id in &adopted_ids {
-            tracing::warn!(
-                processing_object_type = name,
-                %id,
-                "adopted expired processing object claim — the previous holder never completed"
-            );
-        }
         Ok(claims)
-    }
-
-    /// The liveness canary for label-filtered claiming — a diagnostic, never
-    /// enforcement. A row created with NO labels matches no equality
-    /// selector and is never claimed by ANY filtered worker; this probe runs
-    /// only when a filtered scan came back empty.
-    async fn warn_unroutable_due_rows(&self, conn: &mut PgConnection) {
-        let unroutable: Result<(bool,), _> = sqlx::query_as(&format!(
-            "SELECT EXISTS (
-                 SELECT 1 FROM {}
-                 WHERE due_at < {SCHEDULE_PARKED_SQL}
-                   AND due_at <= now()
-                   AND (claim_token IS NULL OR lease_expires_at <= now())
-                   AND labels IS NULL
-             )",
-            self.inner.partition
-        ))
-        .fetch_one(&mut *conn)
-        .await;
-        // A failed canary probe must never fail the claim path.
-        if let Ok((true,)) = unroutable {
-            tracing::warn!(
-                processing_object_type = self.inner.decl.name,
-                "label-filtered claim scan found no work while unlabelled due rows exist — rows without labels are never claimed by filtered workers"
-            );
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn labels(pairs: &[(&str, &str)]) -> Labels {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    }
-
-    /// Pinned to its exact text, like the parked literal: a per-partition
-    /// partial index on `labels @> '{…}'` would be usable only because the
-    /// query carries this literal byte for byte.
-    #[test]
-    fn the_label_selector_renders_as_a_sorted_literal() {
-        assert_eq!(
-            label_selector_sql(&labels(&[("infra_type", "cloud")])).unwrap(),
-            "  AND labels @> '{\"infra_type\":\"cloud\"}'::jsonb\n"
-        );
-        let a = label_selector_sql(&labels(&[("zone", "fsn1"), ("infra_type", "cloud")])).unwrap();
-        let b = label_selector_sql(&labels(&[("infra_type", "cloud"), ("zone", "fsn1")])).unwrap();
-        assert_eq!(a, b);
-        assert!(a.contains("'{\"infra_type\":\"cloud\",\"zone\":\"fsn1\"}'::jsonb"));
-    }
 
     #[test]
     fn a_lease_fences_once_and_stays_fenced() {

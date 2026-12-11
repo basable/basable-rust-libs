@@ -27,8 +27,10 @@
 //! - [`Component`]: what each component implements, the analogue of a Go
 //!   component's `Run`. Its [`Loops`] are processing-object workers (each
 //!   woken in process by writes through its store) and [`Ticker`]s; the
-//!   default is none. [`Components`] is the list of them, which the
-//!   generated messenger implements from `routing.yaml`.
+//!   default is none. [`AppRuntime`] is basable-app as a messenger
+//!   runtime: the generated messenger implements
+//!   `basable_messenger::Components<AppRuntime>`, the list of every
+//!   component's loops, from `routing.yaml`.
 //! - `/healthz` answers while the process lives; `/readyz` once wiring is
 //!   done, the database answers and every loop is alive.
 //! - [`basable_pubsub::Bus`] through [`App::bus`], this process's replica
@@ -52,7 +54,7 @@ mod ticker;
 pub mod tracing;
 
 pub use boot::{APP_POOL_CONNECTIONS, App, Unbooted};
-pub use component::{Component, Components, Loops};
+pub use component::{AppRuntime, Component, Loops};
 pub use config::{Config, ConfigError, var};
 pub use error::Error;
 pub use serve::{Running, Serve};

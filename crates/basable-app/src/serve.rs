@@ -21,7 +21,7 @@ use sqlx::PgPool;
 use tokio::task::JoinHandle;
 
 use crate::boot::App;
-use crate::component::{Components, Loop};
+use crate::component::{AppRuntime, Loop};
 use crate::error::Error;
 
 /// Bounds the readiness probe's database check.
@@ -77,7 +77,10 @@ impl Serve {
     /// loops. Every loop runs on its own task under the root context and is
     /// drained on shutdown. A name registered twice fails
     /// [`Serve::start`].
-    pub fn components<C: Components>(mut self, components: &'static C) -> Serve {
+    pub fn components<C>(mut self, components: &'static C) -> Serve
+    where
+        C: basable_messenger::Components<AppRuntime> + Send + Sync + 'static,
+    {
         for (component, loops) in components.loops() {
             self.loops
                 .extend(loops.into_inner().into_iter().map(|l| Loop {

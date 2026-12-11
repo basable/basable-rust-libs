@@ -42,7 +42,8 @@ pub enum Error {
     /// The caller's `update_spec` closure refused the mutation; nothing was
     /// written.
     Mutate(BoxError),
-    /// A statement failed. `op` names it.
+    /// A statement failed. `op` names it. Postgres backend only.
+    #[cfg(feature = "postgres")]
     Sql {
         /// What the framework was doing.
         op: String,
@@ -52,16 +53,36 @@ pub enum Error {
     /// A COMMIT's acknowledgement never arrived: the transaction may or may
     /// not have landed. Every store write is safe to retry after this
     /// (a create adopts by id; the others re-apply against the committed
-    /// row).
+    /// row). Postgres backend only; the other backends report
+    /// [`Error::BackendCommitUnknown`].
+    #[cfg(feature = "postgres")]
     CommitUnknown {
         /// What the framework was committing.
         op: String,
         /// The connection's error.
         source: sqlx::Error,
     },
+    /// A step of a backend other than Postgres failed with nothing written.
+    /// `op` names it.
+    Backend {
+        /// What the framework was doing.
+        op: String,
+        /// The backend's answer.
+        source: BoxError,
+    },
+    /// A backend other than Postgres may or may not have made a step
+    /// durable (the file backend: the rename landed, the directory sync
+    /// failed). Safe to retry, as [`Error::CommitUnknown`].
+    BackendCommitUnknown {
+        /// What the framework was committing.
+        op: String,
+        /// The backend's answer.
+        source: BoxError,
+    },
 }
 
 impl Error {
+    #[cfg(feature = "postgres")]
     pub(crate) fn sql(op: impl Into<String>, source: sqlx::Error) -> Error {
         Error::Sql {
             op: op.into(),
@@ -69,6 +90,7 @@ impl Error {
         }
     }
 
+    #[cfg(feature = "postgres")]
     pub(crate) fn commit(op: impl Into<String>, source: sqlx::Error) -> Error {
         Error::CommitUnknown {
             op: op.into(),
@@ -85,12 +107,35 @@ impl Error {
         matches!(self, Error::NotFound(_))
     }
 
-    /// Whether this is [`Error::CommitUnknown`].
+    #[cfg(feature = "fs")]
+    pub(crate) fn backend(op: impl Into<String>, source: impl Into<BoxError>) -> Error {
+        Error::Backend {
+            op: op.into(),
+            source: source.into(),
+        }
+    }
+
+    #[cfg(feature = "fs")]
+    pub(crate) fn backend_commit(op: impl Into<String>, source: impl Into<BoxError>) -> Error {
+        Error::BackendCommitUnknown {
+            op: op.into(),
+            source: source.into(),
+        }
+    }
+
+    /// Whether the outcome of a commit is unknown: [`Error::CommitUnknown`]
+    /// or [`Error::BackendCommitUnknown`].
     pub fn is_commit_unknown(&self) -> bool {
-        matches!(self, Error::CommitUnknown { .. })
+        match self {
+            #[cfg(feature = "postgres")]
+            Error::CommitUnknown { .. } => true,
+            Error::BackendCommitUnknown { .. } => true,
+            _ => false,
+        }
     }
 
     /// The database error underneath, if any.
+    #[cfg(feature = "postgres")]
     pub fn sqlx(&self) -> Option<&sqlx::Error> {
         match self {
             Error::Sql { source, .. } | Error::CommitUnknown { source, .. } => Some(source),
@@ -116,8 +161,14 @@ impl fmt::Display for Error {
                 write!(f, "invalid processing object configuration: {msg}")
             }
             Error::Mutate(e) => write!(f, "update spec: {e}"),
+            #[cfg(feature = "postgres")]
             Error::Sql { op, source } => write!(f, "{op}: {source}"),
+            #[cfg(feature = "postgres")]
             Error::CommitUnknown { op, source } => {
+                write!(f, "{op}: commit outcome unknown — safe to retry: {source}")
+            }
+            Error::Backend { op, source } => write!(f, "{op}: {source}"),
+            Error::BackendCommitUnknown { op, source } => {
                 write!(f, "{op}: commit outcome unknown — safe to retry: {source}")
             }
         }
@@ -127,7 +178,11 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            #[cfg(feature = "postgres")]
             Error::Sql { source, .. } | Error::CommitUnknown { source, .. } => Some(source),
+            Error::Backend { source, .. } | Error::BackendCommitUnknown { source, .. } => {
+                Some(&**source)
+            }
             Error::Mutate(e) => Some(&**e),
             _ => None,
         }
