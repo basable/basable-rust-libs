@@ -43,7 +43,8 @@ file under `k8s/` and `.github/workflows/` must keep.
   `basable-gateway/tenant-gateway`, section `https`.
 - **Pod security is `restricted`**: non-root numeric users, no privilege
   escalation, all capabilities dropped, `RuntimeDefault` seccomp — as every
-  manifest here already does. PVCs omit `storageClassName`; Services are
+  manifest here already does. PVCs omit `storageClassName` (the one exception:
+  `docs/operations.md`, Database); Services are
   ClusterIP; a NetworkPolicy here would be inert.
 - **Sizing** is `.basable/config.yaml`, per environment, at the free-tier
   maximum for the organisation's first month; above it, a payment method is

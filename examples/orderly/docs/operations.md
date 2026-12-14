@@ -66,8 +66,15 @@ copy until the cluster backs up to the environment's private bucket: declare
 `OBJECT_STORAGE_ENDPOINT_PLACEHOLDER`, both filled in by the deploy per
 environment; credentials from the `object-storage` Secret; a
 `retentionPolicy`) and a `ScheduledBackup` to `k8s/postgres/cluster.yaml`.
-Base backups and the WAL archive then go to the bucket. HA is `instances: 3`
-in `k8s/postgres/cluster.yaml` within a paid quota; nothing else changes.
+Base backups and the WAL archive then go to the bucket.
+
+HA is several instances on as many servers, within a paid quota: in
+`k8s/postgres/cluster.yaml`, `instances: 3` with
+`affinity.podAntiAffinityType: required` (CNPG's default only prefers separate
+servers, and instances sharing one fail with it) and, with backups on,
+`storage.storageClass: single-replica`: the instances are each other's copies,
+so each volume is stored once. Keep the default class, by naming none, for a
+single instance.
 
 Preview sleep stops the pods; the PVC and the CNPG Secrets survive.
 

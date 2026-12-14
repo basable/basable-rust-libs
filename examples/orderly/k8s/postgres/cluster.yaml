@@ -1,8 +1,8 @@
 # The application's Postgres: one CNPG Cluster, 1 instance(s).
 # CNPG creates the `app` database owned by the `app` login and mints the
 # `app-postgres-app` Secret (username, password, uri) the migration Job and
-# the app read — nobody generates a password. Raise `instances` within a
-# paid quota for HA; nothing else changes.
+# the app read — nobody generates a password. For HA see docs/operations.md,
+# Database: more `instances`, each on a server of its own.
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
