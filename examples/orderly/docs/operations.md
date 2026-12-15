@@ -76,6 +76,13 @@ servers, and instances sharing one fail with it) and, with backups on,
 so each volume is stored once. Keep the default class, by naming none, for a
 single instance.
 
+With `single-replica`, a server lost for good takes its instance's only copy
+with it, and CNPG waits for that volume rather than replace it. While the
+primary is Ready on another server,
+`kubectl cnpg destroy <cluster> <instance>` (CNPG's kubectl plugin) removes
+the lost instance with its volumes and CNPG copies a new one from the primary.
+Never run it on the primary.
+
 Preview sleep stops the pods; the PVC and the CNPG Secrets survive.
 
 ## Logs and health
