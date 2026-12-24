@@ -9,6 +9,10 @@ spec:
   backoffLimit: 3
   ttlSecondsAfterFinished: 3600
   template:
+    metadata:
+      # Named by its NetworkPolicy (network.yaml).
+      labels:
+        app: kratos-migrate
     spec:
       restartPolicy: Never
       securityContext:

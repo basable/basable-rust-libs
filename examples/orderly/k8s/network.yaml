@@ -1,0 +1,175 @@
+# Every connection between this project's pods, on both sides: an environment
+# refuses traffic between its pods unless a NetworkPolicy allows it, also
+# inside one namespace. What every pod needs is open without a policy:
+# visitors through the HTTPRoute, DNS, the cluster's API, traces and metrics,
+# the internet on 443, and the CloudNativePG operator to the database.
+#
+# Wave -2, the lowest: the database's wave waits for the Cluster to be Ready,
+# and its instances reach each other only once their policy exists. A pod you
+# add gets its rules here, the caller's egress and the answerer's ingress. A
+# port is the pod's, never the Service's. Peers are podSelectors only: the
+# platform refuses an ipBlock or a rule without a peer, and the deployment
+# fails naming it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: app
+  annotations:
+    basable.com/apply-wave: "-2"
+spec:
+  podSelector:
+    matchLabels:
+      app: app
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # The pubsub bus between the replicas, on a port the kernel picks.
+    - from:
+        - podSelector:
+            matchLabels:
+              app: app
+    # Kratos's registration web hook (kratos/configmap.yaml).
+    - from:
+        - podSelector:
+            matchLabels:
+              app: kratos
+      ports:
+        - port: 8080
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app: app
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: app-postgres
+      ports:
+        - port: 5432
+    # Sessions, checked against Kratos's public API.
+    - to:
+        - podSelector:
+            matchLabels:
+              app: kratos
+      ports:
+        - port: 4433
+---
+# The database: its users on 5432, and its instances to each other on 5432
+# (a replica follows the primary) and 8000 (the instance manager), for a
+# single instance too, so raising `instances` needs no new policy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: app-postgres
+  annotations:
+    basable.com/apply-wave: "-2"
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: app-postgres
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: app
+        - podSelector:
+            matchLabels:
+              app: dbmate
+        - podSelector:
+            matchLabels:
+              app: kratos
+        - podSelector:
+            matchLabels:
+              app: kratos-migrate
+      ports:
+        - port: 5432
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: app-postgres
+      ports:
+        - port: 5432
+        - port: 8000
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: app-postgres
+      ports:
+        - port: 5432
+        - port: 8000
+---
+# The migrations (dbmate/job.yaml): the database and nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: dbmate
+  annotations:
+    basable.com/apply-wave: "-2"
+spec:
+  podSelector:
+    matchLabels:
+      app: dbmate
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: app-postgres
+      ports:
+        - port: 5432
+---
+# Kratos: the app calls its public API and it calls the app's web hook; it
+# keeps its identities in the database.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kratos
+  annotations:
+    basable.com/apply-wave: "-2"
+spec:
+  podSelector:
+    matchLabels:
+      app: kratos
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: app
+      ports:
+        - port: 4433
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: app-postgres
+      ports:
+        - port: 5432
+    - to:
+        - podSelector:
+            matchLabels:
+              app: app
+      ports:
+        - port: 8080
+---
+# Kratos's own migrations (kratos/migrate-job.yaml): the database and nothing
+# else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kratos-migrate
+  annotations:
+    basable.com/apply-wave: "-2"
+spec:
+  podSelector:
+    matchLabels:
+      app: kratos-migrate
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: app-postgres
+      ports:
+        - port: 5432

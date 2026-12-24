@@ -45,7 +45,16 @@ file under `k8s/` and `.github/workflows/` must keep.
   escalation, all capabilities dropped, `RuntimeDefault` seccomp — as every
   manifest here already does. PVCs omit `storageClassName` (the one exception:
   `docs/operations.md`, Database); Services are
-  ClusterIP; a NetworkPolicy here would be inert.
+  ClusterIP.
+- **Pods reach each other only where a NetworkPolicy allows it**, also
+  inside one namespace: `k8s/network.yaml` (wave -2) has a policy per
+  workload for every connection the rendered pods make, the caller's egress
+  and the answerer's ingress. A pod you add, or a new connection, gets its
+  rules there on both sides. Open without a policy: visitors through the
+  HTTPRoute, DNS, the cluster's API, traces and metrics, the internet on
+  443, and the CloudNativePG operator to the database. A peer is a
+  `podSelector` or `namespaceSelector` of this environment; an `ipBlock` or
+  a rule without a peer is refused and fails the deployment.
 - **Sizing** is `.basable/config.yaml`, per environment, at the free-tier
   maximum for the organisation's first month; above it, a payment method is
   required.
