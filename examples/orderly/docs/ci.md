@@ -23,12 +23,16 @@ to pick with `runs-on`; the `container:` key is how a job builds on one.
 
 What follows from it:
 
-- **The container is bare.** The first step installs the C toolchain
-  (rules_rust links with it, the crates' build scripts compile with it;
-  cmake is aws-lc-sys's fallback), git (without it `actions/checkout`
-  downloads an archive with no history), zstd (the cache entries' format),
-  curl and jq, kustomize and helm, and on GitHub gh. The VM's preinstalled
-  tools are not visible from inside.
+- **The container is bare.** The first step installs git (without it
+  `actions/checkout` downloads an archive with no history). After the
+  checkout, `.basable/toolchain.sh` installs what the build needs from the
+  machine: the C toolchain (rules_rust links with it, the crates' build
+  scripts compile with it; cmake is aws-lc-sys's fallback), python3, zstd
+  (the cache entries' format), curl and jq, and bazelisk. The step then
+  adds what only this workflow uses: kustomize and helm, and on GitHub gh.
+  The VM's preinstalled tools are not visible from inside. A crate that
+  needs a system library gets its `-dev` package in `.basable/toolchain.sh`
+  and nowhere else: the verified build installs from the same list.
 - **The Postgres service is `postgres`, not `localhost`.** A job container
   reaches a service by its name on the job's network; no port mapping.
 - **The registry login writes `~/.docker/config.json` itself.** There is
@@ -83,17 +87,27 @@ a Dockerfile step: the images are `oci_image` targets.
   and leaves those alone. `.basable/verify.sh` builds in one configuration
   (`bazel test //...` builds the images too); a second `--config=ci` build
   there would compile the whole graph twice.
-- **The two share the repository cache only.** The builder runs
-  `.basable/verify.sh` with `--config=ci` (from the runner's `~/.bazelrc`;
-  on a laptop the script builds in the default configuration) on the VM,
-  not in a job container. A download is the same bytes whatever builds, so
-  this workflow restores the builder's `basable-builder-repo-` entries as
-  a fallback. Its disk-cache entries never hit here: the toolchain is an
-  input of every action (rules_rust links the process wrapper every rustc
-  runs through), so an action linked on Ubuntu has another key than the
-  same action in the Debian container. Each branch therefore keeps its own
-  last `disk-cache-` entry (the cleanup above), and only the first build
-  on a branch is cold.
+- **The verified build runs in this workflow's image.** `.basable/verify.sh`
+  names it (`# basable-container:`, the image of the `container:` key
+  above; keep the two the same), and the platform's builder runs the script
+  inside it with Docker, the checkout and the runner's home mounted where
+  they are, so the caches and `--config=ci` (from the runner's
+  `~/.bazelrc`; on a laptop the script builds in the default configuration)
+  are the ones outside. Both builds install the machine's side from
+  `.basable/toolchain.sh`, the one list. Before 2026-12-26 the builder ran
+  on the VM, whose preinstalled packages the container lacks: a crate
+  whose build script wanted a system header (`zlib.h`) verified green and
+  failed here after the merge. A runner without Docker runs the script on
+  itself, as before.
+- **The two share the repository cache only.** A download is the same
+  bytes whatever builds, so this workflow restores the builder's
+  `basable-builder-repo-` entries as a fallback. It does not restore the
+  builder's disk cache: the toolchain is an input of every action
+  (rules_rust links the process wrapper every rustc runs through), so an
+  entry from a builder that fell back to the VM has another key than the
+  same action here and would be downloaded for nothing. Each branch
+  therefore keeps its own last `disk-cache-` entry (the cleanup above),
+  and only the first build on a branch is cold.
 
 ## Cold and warm
 

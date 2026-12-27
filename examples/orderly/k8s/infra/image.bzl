@@ -30,6 +30,33 @@ build_sha265_tag = rule(
     },
 )
 
+def _entrypoint_test_impl(ctx):
+    script = ctx.actions.declare_file(ctx.label.name + ".sh")
+    ctx.actions.write(
+        output = script,
+        is_executable = True,
+        content = """#!/usr/bin/env bash
+set -euo pipefail
+listing="$(tar -tvf "{layer}")"
+if ! printf '%s\\n' "$listing" | grep -Eq '^-..x.* (\\./)?{entrypoint}$'; then
+  echo "the image starts /{entrypoint}, which is not an executable file in its layer. The layer holds:" >&2
+  printf '%s\\n' "$listing" >&2
+  exit 1
+fi
+""".format(layer = ctx.file.layer.short_path, entrypoint = ctx.attr.entrypoint),
+    )
+    return [DefaultInfo(executable = script, runfiles = ctx.runfiles(files = [ctx.file.layer]))]
+
+entrypoint_test = rule(
+    doc = "Fails when the file an image starts is not an executable file in the image's own layer.",
+    implementation = _entrypoint_test_impl,
+    test = True,
+    attrs = {
+        "layer": attr.label(allow_single_file = True, mandatory = True, doc = "The layer the binary is packaged into."),
+        "entrypoint": attr.string(mandatory = True, doc = "The entrypoint's path in the layer, without the leading slash."),
+    },
+)
+
 def image(name, binary, base, exposed_ports = [], repositories = [], user = "65532", extra_tars = []):
     """Packages binary into a layer, builds the image on base, mints the push targets.
 
@@ -42,10 +69,24 @@ def image(name, binary, base, exposed_ports = [], repositories = [], user = "655
         user: numeric user the container runs as.
         extra_tars: additional layers.
     """
+
+    # `files` names the binary's path in the layer outright. `remap_paths`
+    # did not: a binary named otherwise than the image kept its own name, and
+    # the entrypoint below named a file that was not there, which nothing
+    # noticed until a pod failed to start (a Job's image, 2026-12-26).
     pkg_tar(
         name = "{}_tar".format(name),
-        srcs = [binary],
-        remap_paths = {binary.lstrip(":"): name},
+        files = {binary: name},
+    )
+
+    # A pod that cannot start fails a deployment minutes after the build went
+    # green. `bazel test //...` runs this, in the verify build and in the
+    # workflow, so an image whose entrypoint is not in its layer fails there.
+    entrypoint_test(
+        name = "{}_entrypoint_test".format(name),
+        size = "small",
+        entrypoint = name,
+        layer = ":{}_tar".format(name),
     )
     oci_image(
         name = "{}_image".format(name),

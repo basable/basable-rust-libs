@@ -56,30 +56,31 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      # The container starts with the image's packages alone. The C toolchain
-      # is what rules_rust links with and the crates' build scripts compile
-      # with (cmake is aws-lc-sys's fallback when its cc build is refused);
-      # git is for the checkout (without it actions/checkout downloads an
-      # archive with no history, and the breaking-change check needs the
-      # branches); python3 runs rules_pkg's build_tar (the migrations tarball);
-      # zstd keeps the cache entries in the format the platform's builder
-      # saves them in; curl and jq serve the registry login and the digests; bazelisk is the `bazel` the steps run (the VM's copy is outside the
-      # container); kustomize and helm render the manifests; gh deletes the
-      # superseded caches.
-      - name: Install the toolchain and tools
+      # The container starts with the image's packages alone. git comes
+      # before the checkout: without it actions/checkout downloads an archive
+      # with no history, and the breaking-change check needs the branches.
+      - name: Install git
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl git jq python3 zstd
-          curl -fsSL "https://github.com/bazelbuild/bazelisk/releases/download/v1.30.0/bazelisk-linux-amd64" -o /usr/local/bin/bazel && chmod +x /usr/local/bin/bazel
-          curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.8.1/kustomize_v5.8.1_linux_amd64.tar.gz" | tar -xz -C /usr/local/bin kustomize
-          curl -fsSL "https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz" | tar -xz --strip-components=1 -C /usr/local/bin linux-amd64/helm
-          curl -fsSL "https://github.com/cli/cli/releases/download/v2.102.0/gh_2.102.0_linux_amd64.tar.gz" | tar -xz --strip-components=2 -C /usr/local/bin gh_2.102.0_linux_amd64/bin/gh
+          apt-get install -y --no-install-recommends ca-certificates git
 
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      # What the build needs from the machine is .basable/toolchain.sh, the
+      # one list: the platform's verify build runs the same script in this
+      # same image, so the two builds cannot differ by a package. What only
+      # this workflow uses is installed here: kustomize and helm render the
+      # manifests; gh deletes the superseded caches.
+      - name: Install the toolchain and tools
+        run: |
+          bash .basable/toolchain.sh
+          curl -fsSL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.8.1/kustomize_v5.8.1_linux_amd64.tar.gz" | tar -xz -C /usr/local/bin kustomize
+          curl -fsSL "https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz" | tar -xz --strip-components=1 -C /usr/local/bin linux-amd64/helm
+          curl -fsSL "https://github.com/cli/cli/releases/download/v2.102.0/gh_2.102.0_linux_amd64.tar.gz" | tar -xz --strip-components=2 -C /usr/local/bin gh_2.102.0_linux_amd64/bin/gh
       # The platform registry namespaces images by project (the same words
       # as its hostname); only the repository's lowercase name comes from
       # the run.

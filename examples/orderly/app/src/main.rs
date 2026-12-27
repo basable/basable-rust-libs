@@ -96,9 +96,14 @@ async fn run() -> Result<(), BootError> {
     )));
     let api: &'static api::Api = router.api();
 
+    // The Connect services are mounted under /api: the page and the HTTPRoute
+    // use /api/<service>/<method>, and the gateway passes the path on as it
+    // is. The raw routes carry their own full paths.
     app.serve()
-        .connect(api.connect_router(router))
-        .raw(api.raw_routes(router))
+        .raw(
+            api.raw_routes(router)
+                .nest_service("/api", api.connect_router(router).into_axum()),
+        )
         .auth(
             Validator::kratos(&cfg.kratos_public_url)
                 .public_prefixes(["/api/webhooks/", api::kratos::PUBLIC_PREFIX]),

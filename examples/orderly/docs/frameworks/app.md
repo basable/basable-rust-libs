@@ -3,9 +3,12 @@
 - **`basable-app`** — `App::new(config).connect().await` opens one
   `NanoPool<N>` per stateful nanoservice (`SET ROLE nano_<name>`,
   `search_path` pinned), verifies the migration ledger holds every embedded
-  version (missing ⇒ exit 3 naming it). `app.serve().connect(..).raw(..)
-  .auth(..).components(router).run()` mounts the Connect router and the raw
-  routes on one axum server, starts every component's loops, serves
+  version (missing ⇒ exit 3 naming it). `app.serve().raw(..)
+  .auth(..).components(router).run()` mounts the raw routes and, nested
+  under `/api` (`app/src/main.rs`), the Connect router on one axum server:
+  a service's method answers at `/api/<package>.<Service>/<Method>`, the
+  path the page calls and the HTTPRoute passes on as it is. It starts every
+  component's loops, serves
   `/healthz` and `/readyz`, and joins every loop on SIGTERM (naming stuck
   ones, `<component>/<loop>`). A component's loops are its own: it
   implements `basable_app::Component` and lists its workers and tickers in
