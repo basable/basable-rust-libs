@@ -143,7 +143,11 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://test:test@postgres:5432/test?sslmode=disable
           CARGO_BAZEL_REPIN: workspace
-        run: bazel test --config=ci //...
+        # rules_rust stops when there is no Cargo.Bazel.lock, as before the
+        # first one is committed; it fills an empty one.
+        run: |
+          [ -e Cargo.Bazel.lock ] || : > Cargo.Bazel.lock
+          bazel test --config=ci //...
 
       - name: Breaking-change check
         if: github.ref == 'refs/heads/dev'

@@ -17,6 +17,9 @@ command -v bazel >/dev/null 2>&1 || bash .basable/toolchain.sh
 # this the first build cannot read it), and a crate added to a Cargo.toml
 # must reach both locks.
 export CARGO_BAZEL_REPIN=workspace
+# rules_rust resolves the lockfile's path before it repins and stops when
+# there is no file; it fills an empty one.
+[ -e Cargo.Bazel.lock ] || : > Cargo.Bazel.lock
 bazel mod tidy
 # Builds every target, the images included (built, not pushed: the deploy
 # workflow builds and pushes them with --config=ci), and runs the tests. One
