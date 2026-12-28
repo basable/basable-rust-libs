@@ -29,7 +29,7 @@ jobs:
     # 2026-10-19) is ahead of every Debian release. There is no Debian VM to
     # pick with runs-on; a job container is how a job builds on one.
     container:
-      image: docker.io/library/debian:13.7@sha256:913f6706df59a68922d1dd08f78c2476560a8d367897200a6005b00e5f67c2d5
+      image: docker.io/library/debian:13.8@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
     # The runner's default shell inside a job container is sh, and the steps
     # below are bash (`${repo,,}`, `set -o pipefail`); Debian ships bash.
     defaults:
@@ -43,7 +43,7 @@ jobs:
       actions: write
     services:
       postgres:
-        image: docker.io/library/postgres:18-alpine@sha256:6c538e7206ea40ff740ef27883529390a690b6ead6ba96b44c67a9f7c638e8fd
+        image: docker.io/library/postgres:18-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
         env:
           POSTGRES_USER: test
           POSTGRES_PASSWORD: test
@@ -133,7 +133,7 @@ jobs:
       # the BUILD and MODULE files alone and skips the save on an exact hit,
       # so it would stop updating while the sources keep changing. The two
       # caches above are restored and saved by hand instead.
-      - uses: bazel-contrib/setup-bazel@0.19.0
+      - uses: bazel-contrib/setup-bazel@0.19.2
         with:
           bazelisk-cache: false
           disk-cache: false

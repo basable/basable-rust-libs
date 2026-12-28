@@ -7,7 +7,7 @@
 # the one the workflow builds in, so a build that verifies here is a build
 # that deploys. Keep the two the same image. A runner without Docker, and a
 # laptop, run the script as they are.
-# basable-container: docker.io/library/debian:13.7@sha256:913f6706df59a68922d1dd08f78c2476560a8d367897200a6005b00e5f67c2d5
+# basable-container: docker.io/library/debian:13.8@sha256:db311a288aef4e4e0a3c2c1de9a948150774c7a16ac449fc117c899faff8902c
 set -euo pipefail
 # The container is bare, so the machine's side of the build is installed
 # first, from the list the workflow installs from.
