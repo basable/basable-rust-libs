@@ -7,7 +7,7 @@ use std::str::FromStr;
 use basable_db::migrate::{self, MigrateError};
 use basable_db::{MigratorPool, NanoPool, PoolConfig, Stateful};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
-use sqlx::{Executor, PgPool};
+use sqlx::{AssertSqlSafe, Executor, PgPool};
 
 /// The variable naming the Postgres the tests may use: a login that can
 /// create roles and databases (the `postgres` image's `POSTGRES_USER`).
@@ -102,7 +102,9 @@ impl TestDb {
 
         let name = database_name();
         admin
-            .execute(format!("CREATE DATABASE {name} OWNER {APP_LOGIN}").as_str())
+            .execute(AssertSqlSafe(format!(
+                "CREATE DATABASE {name} OWNER {APP_LOGIN}"
+            )))
             .await
             .map_err(TestDbError::Admin)?;
 
@@ -183,7 +185,10 @@ impl TestDb {
         self.superuser.close().await;
         if let Err(e) = self
             .admin
-            .execute(format!("DROP DATABASE IF EXISTS {} WITH (FORCE)", self.name).as_str())
+            .execute(AssertSqlSafe(format!(
+                "DROP DATABASE IF EXISTS {} WITH (FORCE)",
+                self.name
+            )))
             .await
         {
             eprintln!("dropping test database {}: {e}", self.name);
@@ -198,17 +203,14 @@ impl TestDb {
 /// the block. A login that already exists is left as it is.
 async fn ensure_app_login(admin: &PgPool) -> Result<(), sqlx::Error> {
     admin
-        .execute(
-            format!(
-                "DO $$ BEGIN
+        .execute(AssertSqlSafe(format!(
+            "DO $$ BEGIN
                     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{APP_LOGIN}') THEN
                         CREATE ROLE {APP_LOGIN} LOGIN CREATEROLE PASSWORD '{APP_PASSWORD}';
                     END IF;
                 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
                 END $$"
-            )
-            .as_str(),
-        )
+        )))
         .await?;
     Ok(())
 }

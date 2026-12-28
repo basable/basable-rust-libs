@@ -91,43 +91,43 @@ impl PgBatch for Batch {
         use basable_ledger::LedgerBatch;
         let row = match (keyed(self), self) {
             (Some(Keyed::Object(kind, id)), _) => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "SELECT {COLUMNS} FROM object_batch WHERE kind = $1 AND object_id = $2"
-                ))
+                )))
                 .bind(kind)
                 .bind(id)
                 .fetch_optional(&mut *conn)
                 .await?
             }
             (Some(Keyed::Period(kind, period)), _) => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "SELECT {COLUMNS} FROM period_batch WHERE kind = $1 AND period = $2"
-                ))
+                )))
                 .bind(kind)
                 .bind(period)
                 .fetch_optional(&mut *conn)
                 .await?
             }
             (None, Batch::Settlement { merchant, .. }) => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "SELECT {COLUMNS} FROM settlement_batch WHERE merchant = $1"
-                ))
+                )))
                 .bind(merchant)
                 .fetch_optional(&mut *conn)
                 .await?
             }
             (None, Batch::Named { name, .. }) => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "SELECT {COLUMNS} FROM named_batch WHERE name = $1"
-                ))
+                )))
                 .bind(name)
                 .fetch_optional(&mut *conn)
                 .await?
             }
             (None, Batch::InBook { name, .. }) => {
-                sqlx::query(&format!(
+                sqlx::query(sqlx::AssertSqlSafe(format!(
                     "SELECT {COLUMNS} FROM in_book_batch WHERE name = $1 AND ledger = $2"
-                ))
+                )))
                 .bind(name)
                 .bind(self.ledger().0 as i32)
                 .fetch_optional(&mut *conn)

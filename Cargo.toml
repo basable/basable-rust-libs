@@ -29,10 +29,10 @@ members = [
 ]
 
 [workspace.package]
-version = "0.12.0"
+version = "0.13.0"
 edition = "2024"
-# connect-rust's MSRV; the rules_rust toolchain (MODULE.bazel) is newer.
-rust-version = "1.88"
+# sqlx's MSRV; the rules_rust toolchain (MODULE.bazel) is newer.
+rust-version = "1.94"
 license = "MIT"
 repository = "https://github.com/basable/basable-rust-libs"
 homepage = "https://basable.com"
@@ -42,26 +42,26 @@ authors = ["basable"]
 # a tenant project inherits the same table, so the agent rarely needs a new
 # crate. Never openssl, never a crate that needs a system library.
 [workspace.dependencies]
-basable-core = { version = "=0.12.0", path = "crates/basable-core" }
-basable-publicid = { version = "=0.12.0", path = "crates/basable-publicid" }
-basable-db = { version = "=0.12.0", path = "crates/basable-db" }
-basable-testkit = { version = "=0.12.0", path = "crates/basable-testkit" }
-basable-ledger = { version = "=0.12.0", path = "crates/basable-ledger" }
-basable-ledger-testkit = { version = "=0.12.0", path = "crates/basable-ledger-testkit" }
-basable-ledger-postgres = { version = "=0.12.0", path = "crates/basable-ledger-postgres" }
-basable-processingobject = { version = "=0.12.0", path = "crates/basable-processingobject" }
-basable-processingobject-testkit = { version = "=0.12.0", path = "crates/basable-processingobject-testkit" }
-basable-externaleffect = { version = "=0.12.0", path = "crates/basable-externaleffect" }
-basable-effecttest = { version = "=0.12.0", path = "crates/basable-effecttest" }
-basable-config = { version = "=0.12.0", path = "crates/basable-config" }
-basable-messenger = { version = "=0.12.0", path = "crates/basable-messenger" }
-basable-messenger-codegen = { version = "=0.12.0", path = "crates/basable-messenger-codegen" }
-basable-messenger-gen = { version = "=0.12.0", path = "crates/basable-messenger-gen" }
-basable-pubsub = { version = "=0.12.0", path = "crates/basable-pubsub" }
-basable-app = { version = "=0.12.0", path = "crates/basable-app" }
-basable-auth = { version = "=0.12.0", path = "crates/basable-auth" }
-basable-connect = { version = "=0.12.0", path = "crates/basable-connect" }
-basable-protoc-gen-buffa = { version = "=0.12.0", path = "crates/basable-protoc-gen-buffa" }
+basable-core = { version = "=0.13.0", path = "crates/basable-core" }
+basable-publicid = { version = "=0.13.0", path = "crates/basable-publicid" }
+basable-db = { version = "=0.13.0", path = "crates/basable-db" }
+basable-testkit = { version = "=0.13.0", path = "crates/basable-testkit" }
+basable-ledger = { version = "=0.13.0", path = "crates/basable-ledger" }
+basable-ledger-testkit = { version = "=0.13.0", path = "crates/basable-ledger-testkit" }
+basable-ledger-postgres = { version = "=0.13.0", path = "crates/basable-ledger-postgres" }
+basable-processingobject = { version = "=0.13.0", path = "crates/basable-processingobject" }
+basable-processingobject-testkit = { version = "=0.13.0", path = "crates/basable-processingobject-testkit" }
+basable-externaleffect = { version = "=0.13.0", path = "crates/basable-externaleffect" }
+basable-effecttest = { version = "=0.13.0", path = "crates/basable-effecttest" }
+basable-config = { version = "=0.13.0", path = "crates/basable-config" }
+basable-messenger = { version = "=0.13.0", path = "crates/basable-messenger" }
+basable-messenger-codegen = { version = "=0.13.0", path = "crates/basable-messenger-codegen" }
+basable-messenger-gen = { version = "=0.13.0", path = "crates/basable-messenger-gen" }
+basable-pubsub = { version = "=0.13.0", path = "crates/basable-pubsub" }
+basable-app = { version = "=0.13.0", path = "crates/basable-app" }
+basable-auth = { version = "=0.13.0", path = "crates/basable-auth" }
+basable-connect = { version = "=0.13.0", path = "crates/basable-connect" }
+basable-protoc-gen-buffa = { version = "=0.13.0", path = "crates/basable-protoc-gen-buffa" }
 
 uuid = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
@@ -70,7 +70,10 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
 # Runtime API only, never the query! macros (they need a database at compile
 # time, which the Bazel sandbox does not have). rustls, never openssl.
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json"] }
+# The macros feature is on for `Executor::describe`: sqlx 0.9 has that
+# required method only with it, a project turns it on for the FromRow derive,
+# and the crates implement Executor (NanoPool, Tx), so they need it on always.
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "macros"] }
 futures-core = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["json", "env-filter"] }
@@ -87,24 +90,28 @@ axum = "0.8"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json", "http2"] }
 # The pubsub bus's peer connections (basable-pubsub): mutual TLS 1.3, each
 # side pinned to the certificate the directory lists for the other, made at
-# start. ring, a provider rustls already carries here.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
-rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
-sha2 = "0.10"
+# start. aws-lc-rs, the provider reqwest already carries here; rustls
+# deprecated ring's in 0.23.48 (no post-quantum key exchange).
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "aws_lc_rs"] }
+sha2 = "0.11"
 # Protobuf and Connect (pre-1.0: pinned to the minor). The two protoc
 # plugins are build-time binaries (crate_universe gen_binaries, MODULE.bazel):
 # connectrpc-codegen's, and basable-protoc-gen-buffa over buffa-codegen.
-buffa = { version = "0.9", features = ["json"] }
-buffa-codegen = "0.9"
-buffa-types = "0.9"
-connectrpc = { version = "0.9", features = ["axum", "client"] }
-connectrpc-codegen = "0.9"
+# buffa is the minor connectrpc is built on (0.10.0 needs ^0.9.2), never the
+# newer one: the generated messages must implement the Message trait
+# connectrpc reads.
+buffa = { version = "0.9.2", features = ["json"] }
+buffa-codegen = "0.9.2"
+buffa-types = "0.9.2"
+connectrpc = { version = "0.10", features = ["axum", "client"] }
+connectrpc-codegen = "0.10"
 http = "1"
 futures = "0.3"
 # The messenger code generator (build-time only in a tenant project).
 yaml-rust2 = "0.13"
-jsonschema = { version = "0.58", default-features = false }
+jsonschema = { version = "0.68", default-features = false }
 syn = { version = "3", features = ["full", "parsing", "printing"] }
 quote = "1"
 proc-macro2 = "1"

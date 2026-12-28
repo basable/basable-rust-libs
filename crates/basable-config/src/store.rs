@@ -4,7 +4,7 @@
 
 use basable_core::labels::Labels;
 use serde_json::Value;
-use sqlx::{PgConnection, Row as _};
+use sqlx::{AssertSqlSafe, PgConnection, Row as _};
 use uuid::Uuid;
 
 use crate::error::ConfigError;
@@ -110,9 +110,9 @@ where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     let op = format!("read configuration_object {id}");
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM basable_config.configuration_object WHERE id = $1"
-    ))
+    )))
     .bind(id)
     .fetch_optional(exec)
     .await
@@ -132,11 +132,11 @@ where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     let op = format!("list configuration_object type {type_id}");
-    let rows = sqlx::query(&format!(
+    let rows = sqlx::query(AssertSqlSafe(format!(
         "SELECT {COLUMNS} FROM basable_config.configuration_object
          WHERE configuration_object_type_id = $1 AND ($2::uuid IS NULL OR namespace_id = $2)
          ORDER BY name"
-    ))
+    )))
     .bind(type_id)
     .bind(namespace_id)
     .fetch_all(exec)

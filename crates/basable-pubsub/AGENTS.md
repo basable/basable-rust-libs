@@ -40,7 +40,7 @@ contract this crate serves.
   as the `app` login. No nanoservice touches them.
 - **The database is the trust anchor.** Each replica makes a key pair and a
   self-signed certificate at start and lists the certificate's SHA-256 in
-  its row; peers talk mutual TLS 1.3 (ring) and accept only the listed
+  its row; peers talk mutual TLS 1.3 (aws-lc-rs) and accept only the listed
   certificate for the replica at the other end, checking the handshake
   signature against it. A reused pod IP cannot receive a message meant for
   the pod that had it.

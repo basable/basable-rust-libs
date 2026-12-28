@@ -16,7 +16,7 @@ use basable_config::{
 use basable_db::{MigratorPool, PoolConfig};
 use basable_testkit::{TestDb, runfile};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgConnection, PgPool, Row as _};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool, Row as _};
 use uuid::Uuid;
 
 /// The fixture's config message, shaped as buffa would generate it from
@@ -156,16 +156,16 @@ async fn app_pool(db: &TestDb) -> PgPool {
 
 /// Closed versions in a history table: what the trigger recorded.
 async fn closed_versions(db: &TestDb, table: &str) -> i64 {
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "SELECT count(*) FROM basable_config.{table}_history WHERE upper(system_period) IS NOT NULL"
-    ))
+    )))
     .fetch_one(db.superuser())
     .await
     .unwrap()
     .get::<i64, _>(0)
 }
 
-async fn count(db: &TestDb, sql: &str) -> i64 {
+async fn count(db: &TestDb, sql: &'static str) -> i64 {
     sqlx::query(sql)
         .fetch_one(db.superuser())
         .await

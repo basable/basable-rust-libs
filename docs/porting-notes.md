@@ -1393,3 +1393,23 @@ of it changed, in the crates and in the templates:
     the first cut swept without it, unlinking another process's write
     between its sync and its rename (the CI's two-process test caught it).
     The crate's MSRV is 1.89 (`File::try_lock`).
+
+109. **Dependency majors, and what a project changes for them
+    (2026-12-28, 0.13.0).** No behaviour of the frameworks changes and no
+    basable signature does; the types they share with a project are sqlx's
+    and connectrpc's, so a project moves its own pins with this release:
+    sqlx 0.9, connectrpc and connectrpc-codegen 0.10, Rust 1.94 or newer
+    (sqlx's MSRV, now every crate's). sqlx 0.9 takes SQL as `&'static str`
+    or `AssertSqlSafe(String)`: a query built with `format!` is wrapped, by
+    the person who checked that only constants and validated names go into
+    it, which is what every wrapped statement in these crates is. The
+    workspace turns sqlx's `macros` feature on, because
+    `Executor::describe` is a required method only with it: a project
+    enables it for the `FromRow` derive, and `NanoPool` and `Tx`, built
+    without it, would stop compiling there. buffa stays on 0.9.2 although
+    0.10.0 is out: connectrpc 0.10.0 is built on `^0.9.2`, and a message
+    generated for another minor does not implement the trait it reads. The
+    pubsub's peer connections use rustls's aws-lc-rs provider instead of
+    ring's, which rustls 0.23.48 deprecated; reqwest already brought
+    aws-lc-rs into every project. Both speak TLS 1.3 with X25519, so
+    replicas of both versions connect during a rollout.

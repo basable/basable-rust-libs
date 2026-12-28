@@ -13,7 +13,7 @@ tenant tree the scaffolder renders pins the same rules and toolchain, so a
 crate release and a template bump move together.
 """
 
-module(name = "basable_rust_libs", version = "0.12.0")
+module(name = "basable_rust_libs", version = "0.13.0")
 
 bazel_dep(name = "rules_rust", version = "0.76.2")
 bazel_dep(name = "platforms", version = "1.1.0")
@@ -24,7 +24,7 @@ bazel_dep(name = "protobuf", version = "36.2")
 
 # --- Rust toolchain --------------------------------------------------------
 # One edition and one stable version for every crate. The MSRV published in
-# Cargo.toml (rust-version) is lower: connect-rust's 1.88.
+# Cargo.toml (rust-version) is lower: sqlx's 1.94.
 rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
 rust.toolchain(
     edition = "2024",

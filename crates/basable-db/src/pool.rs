@@ -5,7 +5,7 @@ use std::ops::Deref;
 use std::time::Duration;
 
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
-use sqlx::{Connection, Executor, PgConnection, Postgres};
+use sqlx::{AssertSqlSafe, Connection, Executor, PgConnection, Postgres};
 
 use crate::Stateful;
 
@@ -141,10 +141,13 @@ impl<N: Stateful> NanoPool<N> {
 /// statements rather than one string: `search_path` is an identifier list,
 /// and quoting it keeps a nanoservice name from being read as two.
 async fn switch_role(conn: &mut PgConnection, role: &str, schema: &str) -> Result<(), sqlx::Error> {
-    conn.execute(format!("SET ROLE {}", quote_ident(role)).as_str())
+    conn.execute(AssertSqlSafe(format!("SET ROLE {}", quote_ident(role))))
         .await?;
-    conn.execute(format!("SET search_path = {}", quote_ident(schema)).as_str())
-        .await?;
+    conn.execute(AssertSqlSafe(format!(
+        "SET search_path = {}",
+        quote_ident(schema)
+    )))
+    .await?;
     Ok(())
 }
 
@@ -199,13 +202,13 @@ impl<'p, N: Stateful> Executor<'p> for &'_ NanoPool<N> {
         (&self.inner).fetch_optional(query)
     }
 
-    fn prepare_with<'e, 'q: 'e>(
+    fn prepare_with<'e>(
         self,
-        sql: &'q str,
+        sql: sqlx::SqlStr,
         parameters: &'e [<Postgres as sqlx::Database>::TypeInfo],
     ) -> futures_core::future::BoxFuture<
         'e,
-        Result<<Postgres as sqlx::Database>::Statement<'q>, sqlx::Error>,
+        Result<<Postgres as sqlx::Database>::Statement, sqlx::Error>,
     >
     where
         'p: 'e,
@@ -213,9 +216,9 @@ impl<'p, N: Stateful> Executor<'p> for &'_ NanoPool<N> {
         (&self.inner).prepare_with(sql, parameters)
     }
 
-    fn describe<'e, 'q: 'e>(
+    fn describe<'e>(
         self,
-        sql: &'q str,
+        sql: sqlx::SqlStr,
     ) -> futures_core::future::BoxFuture<'e, Result<sqlx::Describe<Postgres>, sqlx::Error>>
     where
         'p: 'e,

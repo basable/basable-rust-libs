@@ -1,4 +1,4 @@
-# basable-messenger (crates 0.12.0)
+# basable-messenger (crates 0.13.0)
 
 The messenger is generated at build from `routing.yaml` by
 `basable-messenger-gen` (see `tools/messenger.bzl`). Two crates come out:

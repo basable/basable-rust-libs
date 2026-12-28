@@ -5,6 +5,7 @@
 
 use basable_processingobject::{Outcome, Phase, SCHEDULE_PARKED_SQL};
 use basable_processingobject_testkit::{Harness, PUBLIC_ID_PREFIX, Spec, Status};
+use sqlx::AssertSqlSafe;
 use uuid::Uuid;
 
 fn seed(count: usize) -> (Vec<Uuid>, Vec<String>) {
@@ -36,12 +37,12 @@ async fn the_claim_scan_rides_the_partial_due_at_index() {
             "'1970-01-01 00:00:00+00'::timestamptz",
         ),
     ] {
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "INSERT INTO nano_conformance.processing_object_conformance
                  (processing_object_type_key, id, external_id, name, namespace, generation, observed_generation, next_reconcile_at)
              SELECT 32000, u, e, 'conformance-' || u::text, $1, 1, $2, {next}
              FROM unnest($3::uuid[], $4::text[]) AS seed(u, e)"
-        ))
+        )))
         .bind(h.namespace)
         .bind(observed)
         .bind(ids)
@@ -65,7 +66,7 @@ async fn the_claim_scan_rides_the_partial_due_at_index() {
     .await
     .unwrap();
 
-    let plan: Vec<(String,)> = sqlx::query_as(&format!(
+    let plan: Vec<(String,)> = sqlx::query_as(AssertSqlSafe(format!(
         "EXPLAIN SELECT id, claim_token IS NOT NULL AS adopted
          FROM nano_conformance.processing_object_conformance
          WHERE due_at < {SCHEDULE_PARKED_SQL}
@@ -73,7 +74,7 @@ async fn the_claim_scan_rides_the_partial_due_at_index() {
            AND (claim_token IS NULL OR lease_expires_at <= now())
          ORDER BY due_at ASC, last_reconciled_at ASC NULLS FIRST, id ASC
          LIMIT 10"
-    ))
+    )))
     .fetch_all(su)
     .await
     .unwrap();
@@ -197,13 +198,13 @@ async fn the_envelope_page_rides_the_created_at_index() {
         "",
         "AND (created_at, id) < ('2026-06-01 00:00:00+00'::timestamptz, '00000000-0000-0000-0000-000000000000'::uuid)",
     ] {
-        let plan: Vec<(String,)> = sqlx::query_as(&format!(
+        let plan: Vec<(String,)> = sqlx::query_as(AssertSqlSafe(format!(
             "EXPLAIN SELECT id, created_at
              FROM nano_conformance.processing_object_conformance
              WHERE TRUE {bound}
              ORDER BY created_at DESC, id DESC
              LIMIT 51"
-        ))
+        )))
         .fetch_all(su)
         .await
         .unwrap();

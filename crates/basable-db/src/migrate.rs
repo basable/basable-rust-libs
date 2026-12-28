@@ -18,7 +18,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use sqlx::{Acquire, Executor, PgConnection, PgPool};
+use sqlx::{Acquire, AssertSqlSafe, Executor, PgConnection, PgPool};
 
 /// One parsed migration file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,14 +219,14 @@ pub async fn apply(
         };
         if m.transaction {
             let mut tx = conn.begin().await.map_err(failed)?;
-            sqlx::raw_sql(&sql)
+            sqlx::raw_sql(AssertSqlSafe(sql))
                 .execute(&mut *tx)
                 .await
                 .map_err(failed)?;
             record(&mut tx, &m.version).await.map_err(failed)?;
             tx.commit().await.map_err(failed)?;
         } else {
-            sqlx::raw_sql(&sql)
+            sqlx::raw_sql(AssertSqlSafe(sql))
                 .execute(&mut *conn)
                 .await
                 .map_err(failed)?;

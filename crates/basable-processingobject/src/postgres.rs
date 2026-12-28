@@ -21,7 +21,7 @@ use chrono::{DateTime, Utc};
 use sqlx::postgres::{PgArguments, PgRow};
 use sqlx::query::Query;
 use sqlx::types::Json;
-use sqlx::{Executor, PgConnection, PgPool, Row as _};
+use sqlx::{AssertSqlSafe, Executor, PgConnection, PgPool, Row as _};
 use uuid::Uuid;
 
 use crate::backend::{
@@ -133,10 +133,10 @@ async fn verify_type_schema(
     // The probe's own fresh uuid doubles as the namespace, so the identity
     // columns are satisfied without colliding with a real pair.
     let probe = Uuid::new_v4();
-    sqlx::query(&format!(
+    sqlx::query(AssertSqlSafe(format!(
         "INSERT INTO {partition} (processing_object_type_key, id, external_id, name, namespace)
          VALUES ($1, $2, $3, 'schema-probe', $2)"
-    ))
+    )))
     .bind(key)
     .bind(probe)
     .bind(basable_publicid::encode(prefix, probe))
@@ -219,10 +219,10 @@ impl<A> Postgres<A> {
         r: &Ref,
         op: &str,
     ) -> Result<Option<DateTime<Utc>>, Error> {
-        let row: Option<(Option<DateTime<Utc>>,)> = sqlx::query_as(&format!(
+        let row: Option<(Option<DateTime<Utc>>,)> = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT deleted_at FROM {} WHERE id = $1 FOR UPDATE",
             self.partition
-        ))
+        )))
         .bind(r.id)
         .fetch_optional(&mut *conn)
         .await
@@ -322,7 +322,7 @@ impl<A> Postgres<A> {
     /// selector and is never claimed by ANY filtered worker; this probe runs
     /// only when a filtered scan came back empty.
     async fn warn_unroutable_due_rows(&self, conn: &mut PgConnection) {
-        let unroutable: Result<(bool,), _> = sqlx::query_as(&format!(
+        let unroutable: Result<(bool,), _> = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT EXISTS (
                  SELECT 1 FROM {}
                  WHERE due_at < {SCHEDULE_PARKED_SQL}
@@ -331,7 +331,7 @@ impl<A> Postgres<A> {
                    AND labels IS NULL
              )",
             self.partition
-        ))
+        )))
         .fetch_one(&mut *conn)
         .await;
         // A failed canary probe must never fail the claim path.
@@ -369,12 +369,12 @@ where
         } else {
             Some(Json(new.labels))
         };
-        let inserted = sqlx::query(&format!(
+        let inserted = sqlx::query(AssertSqlSafe(format!(
             "INSERT INTO {} (processing_object_type_key, id, external_id, name, namespace, labels)
              VALUES ($1, $2, $3, $4, $5, $6)
              ON CONFLICT (processing_object_type_key, id) DO NOTHING",
             self.partition
-        ))
+        )))
         .bind(self.type_key)
         .bind(r.id)
         .bind(new.external_id)
@@ -400,10 +400,10 @@ where
         if inserted.rows_affected() == 0 {
             // The id exists: our own earlier create. Adopt it — unless it is
             // already being torn down or was born under a different identity.
-            let row = sqlx::query(&format!(
+            let row = sqlx::query(AssertSqlSafe(format!(
                 "SELECT deleted_at, name, namespace, labels FROM {} WHERE id = $1",
                 self.partition
-            ))
+            )))
             .bind(r.id)
             .fetch_one(&mut *tx)
             .await
@@ -472,7 +472,7 @@ where
                 .await
                 .map_err(|e| Error::sql(format!("{op} {r}: write typed spec"), e))?;
         }
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "UPDATE {}
              SET generation = generation + 1,
                  generation_changed_at = clock_timestamp(),
@@ -480,7 +480,7 @@ where
                  attempts = 0
              WHERE id = $1",
             self.partition
-        ))
+        )))
         .bind(r.id)
         .execute(&mut *tx)
         .await
@@ -501,7 +501,7 @@ where
         if self.lock_for_intent(&mut tx, r, op).await?.is_some() {
             return Ok(false);
         }
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "UPDATE {}
              SET deleted_at = clock_timestamp(),
                  generation = generation + 1,
@@ -510,7 +510,7 @@ where
                  attempts = 0
              WHERE id = $1",
             self.partition
-        ))
+        )))
         .bind(r.id)
         .execute(&mut *tx)
         .await
@@ -529,13 +529,13 @@ where
             .await
             .map_err(|e| Error::sql(format!("{op} {r}: begin"), e))?;
         self.lock_for_intent(&mut tx, r, op).await?;
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "UPDATE {}
              SET wake_seq = wake_seq + 1,
                  next_reconcile_at = LEAST(next_reconcile_at, clock_timestamp())
              WHERE id = $1",
             self.partition
-        ))
+        )))
         .bind(r.id)
         .execute(&mut *tx)
         .await
@@ -551,10 +551,10 @@ where
         let mut tx = begin_snapshot(&self.pool)
             .await
             .map_err(|e| Error::sql(format!("{op}: begin"), e))?;
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(AssertSqlSafe(format!(
             "SELECT {META_COLUMNS} FROM {} WHERE id = ANY($1)",
             self.partition
-        ))
+        )))
         .bind(ids)
         .fetch_all(&mut *tx)
         .await
@@ -583,7 +583,7 @@ where
             .await
             .map_err(|e| Error::sql(format!("{op}: begin"), e))?;
         let rows = binds
-            .apply(sqlx::query(&sql))
+            .apply(sqlx::query(AssertSqlSafe(sql)))
             .fetch_all(&mut *tx)
             .await
             .map_err(|e| Error::sql(format!("{op}: envelopes"), e))?;
@@ -635,7 +635,7 @@ where
             .map(|c| format!("o.{}", c.trim()))
             .collect::<Vec<_>>()
             .join(", ");
-        let rows = sqlx::query(&format!(
+        let rows = sqlx::query(AssertSqlSafe(format!(
             "UPDATE {partition} o
              SET claim_token = gen_random_uuid(),
                  claimed_at = clock_timestamp(),
@@ -657,7 +657,7 @@ where
              ) due
              WHERE o.id = due.id
              RETURNING {meta_o}, o.claim_token, due.adopted"
-        ))
+        )))
         .bind(i64::from(cfg.batch_size))
         .bind(lease.as_secs_f64())
         .fetch_all(&mut *tx)
@@ -731,11 +731,11 @@ where
     }
 
     async fn heartbeat(&self, id: Uuid, token: Uuid, lease: Duration) -> Result<bool, Error> {
-        let done = sqlx::query(&format!(
+        let done = sqlx::query(AssertSqlSafe(format!(
             "UPDATE {} SET lease_expires_at = clock_timestamp() + make_interval(secs => $1)
              WHERE id = $2 AND claim_token = $3",
             self.partition
-        ))
+        )))
         .bind(lease.as_secs_f64())
         .bind(id)
         .bind(token)
@@ -760,9 +760,9 @@ where
             .begin()
             .await
             .map_err(|e| Error::sql(format!("{op}: begin"), e))?;
-        let held: Option<(Option<Uuid>,)> = sqlx::query_as(&format!(
+        let held: Option<(Option<Uuid>,)> = sqlx::query_as(AssertSqlSafe(format!(
             "SELECT claim_token FROM {partition} WHERE id = $1 FOR UPDATE"
-        ))
+        )))
         .bind(r.id)
         .fetch_optional(&mut *tx)
         .await
@@ -782,10 +782,10 @@ where
                 .await
                 .map_err(|e| Error::sql(op.clone(), e))?;
         }
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "UPDATE {partition} SET lease_expires_at = clock_timestamp() + make_interval(secs => $2)
              WHERE id = $1"
-        ))
+        )))
         .bind(r.id)
         .bind(lease.as_secs_f64())
         .execute(&mut *tx)
@@ -827,10 +827,10 @@ where
 {
     async fn lock(&mut self) -> Result<Option<Locked>, Error> {
         let r = self.r;
-        let row = sqlx::query(&format!(
+        let row = sqlx::query(AssertSqlSafe(format!(
             "SELECT {META_COLUMNS}, claim_token FROM {} WHERE id = $1 FOR UPDATE",
             self.backend.partition
-        ))
+        )))
         .bind(r.id)
         .fetch_optional(&mut *self.tx)
         .await
@@ -915,10 +915,10 @@ where
                     return Some(e.to_string());
                 }
             }
-            sqlx::query(&format!(
+            sqlx::query(AssertSqlSafe(format!(
                 "DELETE FROM {} WHERE id = $1",
                 self.backend.partition
-            ))
+            )))
             .bind(r.id)
             .execute(&mut *self.tx)
             .await
@@ -966,7 +966,7 @@ where
     async fn settle(&mut self, s: &Settle) -> Result<(), Error> {
         let phase: Option<&str> = s.phase.map(Phase::as_str);
         let parked_at: DateTime<Utc> = *SCHEDULE_PARKED;
-        sqlx::query(&format!(
+        sqlx::query(AssertSqlSafe(format!(
             "UPDATE {}
              SET observed_generation = GREATEST(observed_generation, $2),
                  attempts = $3,
@@ -981,7 +981,7 @@ where
                  claim_token = NULL, claimed_at = NULL, lease_expires_at = NULL
              WHERE id = $1",
             self.backend.partition
-        ))
+        )))
         .bind(self.r.id)
         .bind(s.generation)
         .bind(s.attempts)

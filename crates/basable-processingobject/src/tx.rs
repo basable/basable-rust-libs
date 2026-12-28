@@ -55,13 +55,13 @@ impl<'t, 'c> Executor<'t> for &'t mut Tx<'c> {
         (&mut *self.0).fetch_optional(query)
     }
 
-    fn prepare_with<'e, 'q: 'e>(
+    fn prepare_with<'e>(
         self,
-        sql: &'q str,
+        sql: sqlx::SqlStr,
         parameters: &'e [<Postgres as sqlx::Database>::TypeInfo],
     ) -> futures_core::future::BoxFuture<
         'e,
-        Result<<Postgres as sqlx::Database>::Statement<'q>, sqlx::Error>,
+        Result<<Postgres as sqlx::Database>::Statement, sqlx::Error>,
     >
     where
         't: 'e,
@@ -69,9 +69,9 @@ impl<'t, 'c> Executor<'t> for &'t mut Tx<'c> {
         (&mut *self.0).prepare_with(sql, parameters)
     }
 
-    fn describe<'e, 'q: 'e>(
+    fn describe<'e>(
         self,
-        sql: &'q str,
+        sql: sqlx::SqlStr,
     ) -> futures_core::future::BoxFuture<'e, Result<sqlx::Describe<Postgres>, sqlx::Error>>
     where
         't: 'e,
