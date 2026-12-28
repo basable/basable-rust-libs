@@ -15,4 +15,9 @@ rsync -a --delete \
   --exclude .git --exclude examples --exclude 'bazel-*' --exclude target \
   --exclude .github --exclude 'crates/*/BUILD.bazel' \
   "$here/" "$dest/"
+# The example's Cargo.Bazel.lock is git-ignored and repinned by every build
+# that starts from a fresh clone, but rules_rust (0.76.2) resolves its path
+# before it repins and stops when the file is not there. Empty will do.
+lock="$here/examples/orderly/Cargo.Bazel.lock"
+[ -e "$lock" ] || : > "$lock"
 echo "synced the workspace crates into $dest"

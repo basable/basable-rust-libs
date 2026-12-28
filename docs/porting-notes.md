@@ -1411,5 +1411,6 @@ of it changed, in the crates and in the templates:
     generated for another minor does not implement the trait it reads. The
     pubsub's peer connections use rustls's aws-lc-rs provider instead of
     ring's, which rustls 0.23.48 deprecated; reqwest already brought
-    aws-lc-rs into every project. Both speak TLS 1.3 with X25519, so
-    replicas of both versions connect during a rollout.
+    aws-lc-rs into every project. Replicas of both versions connect during
+    a rollout, checked in both directions (they agree on secp384r1; two new
+    ones on X25519MLKEM768).
